@@ -89,6 +89,12 @@ struct PageBounds {
 };
 
 const fz_locks_context* GetMuPDFLocksContext();
+CString ToExtendedWin32Path(const CString& path);
+CString NormalizeFullFilePath(const CString& path);
+bool PdfPathFileExists(const CString& path);
+bool CreateSiblingTempPdfFile(const CString& targetFilePath, LPCTSTR prefix, CString& outTempPath);
+bool ReplaceTargetPdfFile(const CString& tempPath, const CString& targetPath);
+void DeleteTempPdfFile(const CString& tempPath);
 
 class CPDFDocument
 {

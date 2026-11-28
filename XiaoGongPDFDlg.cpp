@@ -152,17 +152,7 @@ namespace
 
 	CString FullPathForComparison(const CString& path)
 	{
-		std::vector<TCHAR> buffer(MAX_PATH);
-		for (;;)
-		{
-			DWORD length = ::GetFullPathName(path, static_cast<DWORD>(buffer.size()),
-				buffer.data(), nullptr);
-			if (length == 0)
-				return path;
-			if (length < buffer.size())
-				return CString(buffer.data());
-			buffer.resize(static_cast<size_t>(length) + 1);
-		}
+		return NormalizeFullFilePath(path);
 	}
 
 	template<typename Key, typename Item>
@@ -606,7 +596,7 @@ void CXiaoGongPDFDlg::RestoreOpenTabs()
 		CString path = pApp->GetProfileString(_T("OpenTabs"), key);
 		if (i == active)
 			m_sessionActivePath = path;
-		if (!path.IsEmpty() && PathFileExists(path))
+		if (!path.IsEmpty() && PdfPathFileExists(path))
 			m_sessionRestorePaths.push_back(path);
 	}
 	// 命令行/关联打开的文件：全部排入恢复队列，首个作为活动标签。
@@ -640,7 +630,7 @@ void CXiaoGongPDFDlg::OpenNextRestoredTab()
 	while (m_sessionRestoreIndex < m_sessionRestorePaths.size() && m_pendingLoads.size() < 4)
 	{
 		const CString path = m_sessionRestorePaths[m_sessionRestoreIndex++];
-		if (!PathFileExists(path) && path.CompareNoCase(m_initialFilePath) != 0)
+		if (!PdfPathFileExists(path) && path.CompareNoCase(m_initialFilePath) != 0)
 			continue;
 		bool alreadyOpen = false;
 		for (const CPDFDocument* pDoc : m_documents)
@@ -963,15 +953,72 @@ void CXiaoGongPDFDlg::onMenuOpen() {
 #endif
 
 	CFileDialog fileDlg(TRUE, _T("pdf"), NULL,
-		OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
-		_T("PDF Files (*.pdf)|*.pdf|All Files (*.*)|*.*||"));
+		OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_ALLOWMULTISELECT | OFN_EXPLORER,
+		_T("PDF Files (*.pdf)|*.pdf|All Files (*.*)|*.*||"), this);
+
+	// 挂载大容量动态缓冲区，支持一次多选大量文件及超过 MAX_PATH (260) 的超长路径
+	constexpr size_t FILE_DIALOG_BUFFER_CHARS = 128u * 1024u;
+	std::vector<TCHAR> fileBuffer(FILE_DIALOG_BUFFER_CHARS, _T('\0'));
+	fileDlg.m_ofn.lpstrFile = fileBuffer.data();
+	fileDlg.m_ofn.nMaxFile = static_cast<DWORD>(fileBuffer.size());
 
 	if (fileDlg.DoModal() == IDOK)
 	{
-		CString fullPath = fileDlg.GetPathName();
+		std::vector<CString> selectedPaths;
+		const TCHAR* pCursor = fileBuffer.data();
+		const TCHAR* const pEnd = fileBuffer.data() + fileBuffer.size();
 
-		// 在新标签页中打开PDF
-		OpenPDFInNewTab(fullPath);
+		auto readNextToken = [&](CString& outToken) -> bool
+		{
+			outToken.Empty();
+			if (pCursor >= pEnd || *pCursor == _T('\0'))
+				return false;
+			const TCHAR* pStart = pCursor;
+			while (pCursor < pEnd && *pCursor != _T('\0'))
+				++pCursor;
+			if (pCursor >= pEnd)
+				return false;
+			outToken.SetString(pStart, static_cast<int>(pCursor - pStart));
+			++pCursor;  // 跳过当前字符串的结尾 '\0'
+			return true;
+		};
+
+		CString firstEntry;
+		if (readNextToken(firstEntry))
+		{
+			if (pCursor >= pEnd || *pCursor == _T('\0'))
+			{
+				// 仅选中单个文件：首项即为完整文件路径
+				selectedPaths.push_back(firstEntry);
+			}
+			else
+			{
+				// 选中多个文件：首项为目录路径，后续各项为文件名（或搜索结果中的完整路径）
+				CString dirPrefix = firstEntry;
+				if (!dirPrefix.IsEmpty() &&
+					dirPrefix[dirPrefix.GetLength() - 1] != _T('\\') &&
+					dirPrefix[dirPrefix.GetLength() - 1] != _T('/'))
+				{
+					dirPrefix += _T('\\');
+				}
+
+				CString fileEntry;
+				while (readNextToken(fileEntry))
+				{
+					const bool isAbsolute =
+						(fileEntry.GetLength() >= 2 && fileEntry[1] == _T(':')) ||
+						(fileEntry.GetLength() >= 2 &&
+						 (fileEntry[0] == _T('\\') || fileEntry[0] == _T('/')) &&
+						 (fileEntry[1] == _T('\\') || fileEntry[1] == _T('/')));
+					selectedPaths.push_back(isAbsolute ? fileEntry : (dirPrefix + fileEntry));
+				}
+			}
+		}
+
+		if (!selectedPaths.empty())
+		{
+			OpenMultiplePdfFiles(selectedPaths);
+		}
 	}
 }
 
@@ -998,16 +1045,28 @@ void CXiaoGongPDFDlg::onMenuSetDefault()
 	TRACE(_T("onMenuSetDefault() \n"));
 #endif
 
-	// 获取当前程序路径
-	TCHAR szPath[MAX_PATH];
-	DWORD pathLength = GetModuleFileName(NULL, szPath, MAX_PATH);
-	if (pathLength == 0 || pathLength >= MAX_PATH)
+	// 动态扩容获取当前程序完整路径，兼容超过 MAX_PATH 的深层安装目录
+	std::vector<TCHAR> pathBuffer(MAX_PATH, _T('\0'));
+	DWORD pathLength = 0;
+	for (;;)
 	{
-		MessageBox(_T("无法获取程序路径。"), _T("错误"), MB_OK | MB_ICONERROR);
-		return;
+		pathLength = ::GetModuleFileName(NULL, pathBuffer.data(), static_cast<DWORD>(pathBuffer.size()));
+		if (pathLength == 0)
+		{
+			MessageBox(_T("无法获取程序路径。"), _T("错误"), MB_OK | MB_ICONERROR);
+			return;
+		}
+		if (pathLength < pathBuffer.size())
+			break;
+		if (pathBuffer.size() >= 32768)
+		{
+			MessageBox(_T("程序路径过长，无法注册默认应用。"), _T("错误"), MB_OK | MB_ICONERROR);
+			return;
+		}
+		pathBuffer.resize(pathBuffer.size() * 2, _T('\0'));
 	}
 
-	CString exePath = szPath;
+	CString exePath(pathBuffer.data(), static_cast<int>(pathLength));
 	CString commandLine;
 	// 设置命令行格式，%1 会被 Windows 替换为文件路径
 	commandLine.Format(_T("\"%s\" \"%%1\""), exePath);
@@ -2601,13 +2660,7 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 
 	auto normalizeFilePath = [](const CString& path) -> CString
 	{
-		if (path.IsEmpty())
-			return CString();
-		TCHAR fullPath[MAX_PATH * 4] = { 0 };
-		const DWORD len = ::GetFullPathName(path, static_cast<DWORD>(_countof(fullPath)), fullPath, nullptr);
-		CString normalized = (len > 0 && len < _countof(fullPath)) ? CString(fullPath) : path;
-		normalized.Replace(_T('/'), _T('\\'));
-		return normalized;
+		return NormalizeFullFilePath(path);
 	};
 
 	struct LockedDocState
@@ -4487,7 +4540,7 @@ void CXiaoGongPDFDlg::OpenRecentFileAt(int index)
 		return;
 
 	const CString filePath = m_recentFiles[index];
-	if (!PathFileExists(filePath))
+	if (!PdfPathFileExists(filePath))
 	{
 		MessageBox(_T("文件不存在或已被删除"), _T("错误"), MB_OK | MB_ICONERROR);
 		m_recentFiles.erase(m_recentFiles.begin() + index);
@@ -4545,19 +4598,24 @@ void CXiaoGongPDFDlg::LoadRecentFiles()
 			CString valueName;
 			valueName.Format(_T("File%d"), i);
 
-			TCHAR filePath[MAX_PATH] = {0};
-			ULONG size = MAX_PATH;
-
-			if (regKey.QueryStringValue(valueName, filePath, &size) == ERROR_SUCCESS)
+			ULONG charCount = 0;
+			if (regKey.QueryStringValue(valueName, nullptr, &charCount) == ERROR_SUCCESS &&
+				charCount > 1 && charCount <= 32768)
 			{
-				// 检查文件是否存在
-				if (PathFileExists(filePath))
+				std::vector<TCHAR> filePathBuf(static_cast<size_t>(charCount) + 1, _T('\0'));
+				ULONG readChars = charCount + 1;
+				if (regKey.QueryStringValue(valueName, filePathBuf.data(), &readChars) == ERROR_SUCCESS &&
+					filePathBuf[0] != _T('\0'))
 				{
-					m_recentFiles.push_back(filePath);
-				}
-				else
-				{
-					skippedMissing = true;
+					CString fullRecentPath(filePathBuf.data());
+					if (PdfPathFileExists(fullRecentPath))
+					{
+						m_recentFiles.push_back(fullRecentPath);
+					}
+					else
+					{
+						skippedMissing = true;
+					}
 				}
 			}
 		}
@@ -4645,10 +4703,13 @@ void CXiaoGongPDFDlg::OnDropFiles(HDROP hDropInfo)
 		int rejectedCount = 0;
 		for (UINT i = 0; i < fileCount; ++i)
 		{
-			TCHAR filePath[MAX_PATH] = { 0 };
-			if (DragQueryFile(hDropInfo, i, filePath, MAX_PATH) == 0)
+			const UINT charCount = DragQueryFile(hDropInfo, i, nullptr, 0);
+			if (charCount == 0 || charCount > 32768)
 				continue;
-			CString path(filePath);
+			std::vector<TCHAR> filePathBuf(static_cast<size_t>(charCount) + 1, _T('\0'));
+			if (DragQueryFile(hDropInfo, i, filePathBuf.data(), charCount + 1) == 0)
+				continue;
+			CString path(filePathBuf.data());
 			CString ext = path.Right(4);
 			ext.MakeLower();
 			if (ext == _T(".pdf"))
@@ -4696,7 +4757,7 @@ BOOL CXiaoGongPDFDlg::OnCopyData(CWnd* pWnd, COPYDATASTRUCT* pCopyDataStruct)
 
 			CString filePath(rawChars + index, static_cast<int>(length));
 			filePath.Trim();
-			if (!filePath.IsEmpty() && PathFileExists(filePath))
+			if (!filePath.IsEmpty() && PdfPathFileExists(filePath))
 				paths.push_back(filePath);
 
 			index += length + 1;
@@ -12400,13 +12461,7 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 
 	auto normalizeFilePath = [](const CString& path) -> CString
 	{
-		if (path.IsEmpty())
-			return CString();
-		TCHAR fullPath[MAX_PATH * 4] = { 0 };
-		const DWORD len = ::GetFullPathName(path, static_cast<DWORD>(_countof(fullPath)), fullPath, nullptr);
-		CString normalized = (len > 0 && len < _countof(fullPath)) ? CString(fullPath) : path;
-		normalized.Replace(_T('/'), _T('\\'));
-		return normalized;
+		return NormalizeFullFilePath(path);
 	};
 
 	struct LockedSaveDocState

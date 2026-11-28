@@ -32,7 +32,7 @@ BOOL CProgressDlg::OnInitDialog()
 	CDialogEx::OnInitDialog();
 
 	// 设置对话框标题
-	SetWindowTextW(L"\u52a0\u8f7d\u4e2d");
+	SetWindowText(_T("加载中"));
 
 	// 设置进度条范围
 	m_progressCtrl.SetRange(0, 100);
@@ -46,13 +46,13 @@ BOOL CProgressDlg::OnInitDialog()
 	}
 
 	// 设置初始状态文本
-	m_statusText.SetWindowTextW(L"\u6b63\u5728\u52a0\u8f7dPDF\u6587\u4ef6\uff0c\u8bf7\u7a0d\u5019...");
+	m_statusText.SetWindowText(_T("正在加载PDF文件，请稍候..."));
 
 	// 设置取消按钮文本
 	CWnd* pCancelBtn = GetDlgItem(IDCANCEL);
 	if (pCancelBtn)
 	{
-		pCancelBtn->SetWindowTextW(L"\u53d6\u6d88");
+		pCancelBtn->SetWindowText(_T("取消"));
 	}
 
 	// 居中显示

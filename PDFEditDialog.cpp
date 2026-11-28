@@ -1,6 +1,7 @@
 ﻿// PDFEditDialog.cpp: PDF页面编辑对话框实现文件
 
 #include "pch.h"
+#include "PDFDocument.h"
 #include "PDFEditDialog.h"
 #include "PDFImageExport.h"
 #include "resource.h"
@@ -167,15 +168,7 @@ namespace
 
 	CString NormalizePathForCompare(const CString& path)
 	{
-		if (path.IsEmpty())
-			return CString();
-		DWORD needed = ::GetFullPathName(path, 0, nullptr, nullptr);
-		if (needed == 0)
-			return path;
-		std::vector<TCHAR> buffer(needed + 1, 0);
-		if (::GetFullPathName(path, needed + 1, buffer.data(), nullptr) == 0)
-			return path;
-		return CString(buffer.data());
+		return NormalizeFullFilePath(path);
 	}
 
 	bool IsImageFilePath(const CString& filePath)
@@ -293,10 +286,8 @@ namespace
 		if (expectedPages < 1 || pdf_count_pages(ctx, pdf) != expectedPages)
 			return false;
 
-		int slash = max(targetPath.ReverseFind(_T('\\')), targetPath.ReverseFind(_T('/')));
-		CString directory = slash >= 0 ? targetPath.Left(slash + 1) : _T(".\\");
-		TCHAR tempName[MAX_PATH] = { 0 };
-		if (!GetTempFileName(directory, _T("XGP"), 0, tempName))
+		CString tempName;
+		if (!CreateSiblingTempPdfFile(targetPath, _T("XGP"), tempName))
 			return false;
 
 		fz_document* checkDoc = nullptr;
@@ -325,7 +316,7 @@ namespace
 
 		if (!valid)
 		{
-			DeleteFile(tempName);
+			DeleteTempPdfFile(tempName);
 			return false;
 		}
 		outTempPath = tempName;
@@ -340,10 +331,9 @@ namespace
 			return false;
 		if (onBeforeReplace)
 			onBeforeReplace(targetPath);
-		const bool moved = MoveFileEx(tempPath, targetPath,
-			MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+		const bool moved = ReplaceTargetPdfFile(tempPath, targetPath);
 		if (!moved)
-			DeleteFile(tempPath);
+			DeleteTempPdfFile(tempPath);
 		if (onAfterReplace)
 			onAfterReplace(targetPath, moved);
 		return moved;

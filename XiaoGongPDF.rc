@@ -82,7 +82,7 @@ IDR_MAINFRAME           ICON                    "res\\XiaoGongPDF.ico"
 
 IDD_ABOUTBOX DIALOGEX 0, 0, 170, 62
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "  "
+CAPTION "关于 小龚PDF阅读器"
 FONT 9, "MS Shell Dlg", 0, 0, 0x1
 BEGIN
     ICON            IDR_MAINFRAME,IDC_STATIC,14,14,20,20
@@ -167,12 +167,12 @@ END
 
 IDD_PROGRESS_DIALOG DIALOGEX 0, 0, 280, 90
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | DS_CENTER | WS_POPUP | WS_CAPTION
-CAPTION "Loading"
+CAPTION "加载中"
 FONT 9, "MS Shell Dlg", 0, 0, 0x1
 BEGIN
-    LTEXT           "Loading...",IDC_PROGRESS_STATUS,10,15,260,16
+    LTEXT           "正在加载PDF文件，请稍候...",IDC_PROGRESS_STATUS,10,15,260,16
     CONTROL         "",IDC_PROGRESS_BAR,"msctls_progress32",WS_BORDER,10,40,260,16
-    PUSHBUTTON      "Cancel",IDCANCEL,115,65,50,20
+    PUSHBUTTON      "取消",IDCANCEL,115,65,50,20
 END
 
 IDD_PASSWORD_DIALOG DIALOGEX 0, 0, 290, 100
@@ -248,8 +248,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,1
- PRODUCTVERSION 1,0,0,1
+ FILEVERSION 1,1,0,0
+ PRODUCTVERSION 1,1,0,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -264,14 +264,14 @@ BEGIN
     BEGIN
         BLOCK "080404B0"
         BEGIN
-            VALUE "CompanyName", "TODO: <公司名>"
+            VALUE "CompanyName", "小龚PDF阅读器"
             VALUE "FileDescription", "小龚PDF阅读器"
-            VALUE "FileVersion", "1.0.0.1"
+            VALUE "FileVersion", "1.1.0.0"
             VALUE "InternalName", "XiaoGongPDF.exe"
-            VALUE "LegalCopyright", "TODO:  (C) <公司名>。  保留所有权利。"
+            VALUE "LegalCopyright", "Copyright (C) 小龚PDF阅读器。保留所有权利。"
             VALUE "OriginalFilename", "XiaoGongPDF.exe"
-            VALUE "ProductName", "TODO: <产品名>"
-            VALUE "ProductVersion", "1.0.0.1"
+            VALUE "ProductName", "小龚PDF阅读器"
+            VALUE "ProductVersion", "1.1.0.0"
         END
     END
     BLOCK "VarFileInfo"

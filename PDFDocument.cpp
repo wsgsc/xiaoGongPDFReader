@@ -57,6 +57,166 @@ const fz_locks_context* GetMuPDFLocksContext()
 	return &holder.context;
 }
 
+namespace
+{
+	CString StripExtendedWin32Prefix(const CString& path)
+	{
+		if (path.GetLength() >= 8 && path.Left(8).CompareNoCase(_T("\\\\?\\UNC\\")) == 0)
+			return _T("\\\\") + path.Mid(8);
+		if (path.GetLength() >= 4 && path.Left(4) == _T("\\\\?\\"))
+			return path.Mid(4);
+		return path;
+	}
+}
+
+CString ToExtendedWin32Path(const CString& path)
+{
+	if (path.IsEmpty())
+		return CString();
+
+	CString norm(path);
+	norm.Replace(_T('/'), _T('\\'));
+	if (norm.Left(4) == _T("\\\\?\\") || norm.Left(4) == _T("\\\\.\\"))
+		return norm;
+	if (norm.Left(2) == _T("\\\\"))
+		return _T("\\\\?\\UNC\\") + norm.Mid(2);
+	if (norm.GetLength() >= 2 && norm[1] == _T(':'))
+		return _T("\\\\?\\") + norm;
+	return norm;
+}
+
+CString NormalizeFullFilePath(const CString& path)
+{
+	if (path.IsEmpty())
+		return CString();
+
+	CString cleaned = StripExtendedWin32Prefix(path);
+	cleaned.Replace(_T('/'), _T('\\'));
+
+	auto queryFull = [](const CString& input, CString& outFull) -> bool
+	{
+		std::vector<TCHAR> buffer(MAX_PATH);
+		for (;;)
+		{
+			const DWORD length = ::GetFullPathName(
+				input, static_cast<DWORD>(buffer.size()), buffer.data(), nullptr);
+			if (length == 0)
+				return false;
+			if (length < buffer.size())
+			{
+				outFull = CString(buffer.data());
+				return true;
+			}
+			if (length > 32768)
+				return false;
+			buffer.resize(static_cast<size_t>(length) + 1);
+		}
+	};
+
+	CString result;
+	if (queryFull(cleaned, result))
+		return StripExtendedWin32Prefix(result);
+	if (cleaned.GetLength() >= MAX_PATH - 1 && queryFull(ToExtendedWin32Path(cleaned), result))
+		return StripExtendedWin32Prefix(result);
+	return cleaned;
+}
+
+bool PdfPathFileExists(const CString& path)
+{
+	if (path.IsEmpty())
+		return false;
+
+	DWORD attrs = ::GetFileAttributes(path);
+	if (attrs == INVALID_FILE_ATTRIBUTES && path.GetLength() >= MAX_PATH - 1)
+	{
+		const CString fullPath = NormalizeFullFilePath(path);
+		attrs = ::GetFileAttributes(ToExtendedWin32Path(fullPath));
+	}
+	return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+bool CreateSiblingTempPdfFile(const CString& targetFilePath, LPCTSTR prefix, CString& outTempPath)
+{
+	outTempPath.Empty();
+	const CString fullTarget = NormalizeFullFilePath(targetFilePath);
+	const int slash = max(fullTarget.ReverseFind(_T('\\')), fullTarget.ReverseFind(_T('/')));
+	const CString directory = (slash >= 0) ? fullTarget.Left(slash + 1) : _T(".\\");
+	const LPCTSTR safePrefix = (prefix && *prefix) ? prefix : _T("XGP");
+
+	// 常规长度目录优先使用系统临时文件生成
+	if (directory.GetLength() < MAX_PATH - 16)
+	{
+		TCHAR tempName[MAX_PATH] = { 0 };
+		if (::GetTempFileName(directory, safePrefix, 0, tempName))
+		{
+			outTempPath = tempName;
+			return true;
+		}
+	}
+
+	// 超长路径目录：尝试直接在同目录下创建唯一临时文件（系统已启用长路径感知时可直接成功）
+	const DWORD pid = ::GetCurrentProcessId();
+	const ULONGLONG tick = ::GetTickCount64();
+	for (unsigned int attempt = 0; attempt < 64; ++attempt)
+	{
+		CString candidate;
+		candidate.Format(_T("%s%s_%lX_%I64X_%u.tmp"),
+			static_cast<LPCTSTR>(directory), safePrefix, pid, tick, attempt);
+		HANDLE hFile = ::CreateFile(candidate, GENERIC_WRITE, 0, nullptr,
+			CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (hFile != INVALID_HANDLE_VALUE)
+		{
+			::CloseHandle(hFile);
+			outTempPath = candidate;
+			return true;
+		}
+		const DWORD err = ::GetLastError();
+		if (err != ERROR_FILE_EXISTS && err != ERROR_ALREADY_EXISTS)
+			break;
+	}
+
+	// 若未开启系统长路径导致常规路径 API 被拦截，回退到系统短临时目录生成，再由扩展路径完成最终替换
+	TCHAR sysTempDir[MAX_PATH] = { 0 };
+	const DWORD tempDirLen = ::GetTempPath(MAX_PATH, sysTempDir);
+	if (tempDirLen > 0 && tempDirLen < MAX_PATH - 16)
+	{
+		TCHAR tempName[MAX_PATH] = { 0 };
+		if (::GetTempFileName(sysTempDir, safePrefix, 0, tempName))
+		{
+			outTempPath = tempName;
+			return true;
+		}
+	}
+	return false;
+}
+
+bool ReplaceTargetPdfFile(const CString& tempPath, const CString& targetPath)
+{
+	if (tempPath.IsEmpty() || targetPath.IsEmpty())
+		return false;
+
+	const DWORD flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH;
+	if (::MoveFileEx(tempPath, targetPath, flags) != FALSE)
+		return true;
+
+	if (tempPath.GetLength() >= MAX_PATH - 1 || targetPath.GetLength() >= MAX_PATH - 1)
+	{
+		const CString extTemp = ToExtendedWin32Path(NormalizeFullFilePath(tempPath));
+		const CString extTarget = ToExtendedWin32Path(NormalizeFullFilePath(targetPath));
+		if (::MoveFileEx(extTemp, extTarget, flags) != FALSE)
+			return true;
+	}
+	return false;
+}
+
+void DeleteTempPdfFile(const CString& tempPath)
+{
+	if (tempPath.IsEmpty())
+		return;
+	if (!::DeleteFile(tempPath) && tempPath.GetLength() >= MAX_PATH - 1)
+		::DeleteFile(ToExtendedWin32Path(NormalizeFullFilePath(tempPath)));
+}
+
 CPDFDocument::CPDFDocument()
 	: m_ctx(nullptr)
 	, m_doc(nullptr)
@@ -666,8 +826,12 @@ void CPDFDocument::UpdateLastWriteTime()
 		return;
 	}
 	WIN32_FILE_ATTRIBUTE_DATA attrs;
-	if (GetFileAttributesEx(m_filePath, GetFileExInfoStandard, &attrs))
+	if (GetFileAttributesEx(m_filePath, GetFileExInfoStandard, &attrs) ||
+		(m_filePath.GetLength() >= MAX_PATH - 1 &&
+		 GetFileAttributesEx(ToExtendedWin32Path(m_filePath), GetFileExInfoStandard, &attrs)))
+	{
 		m_lastWriteTime = attrs.ftLastWriteTime;
+	}
 }
 
 bool CPDFDocument::IsFileModified() const
@@ -675,7 +839,11 @@ bool CPDFDocument::IsFileModified() const
 	if (m_filePath.IsEmpty() || (m_lastWriteTime.dwLowDateTime == 0 && m_lastWriteTime.dwHighDateTime == 0))
 		return false;
 	WIN32_FILE_ATTRIBUTE_DATA attrs;
-	if (!GetFileAttributesEx(m_filePath, GetFileExInfoStandard, &attrs))
+	if (!GetFileAttributesEx(m_filePath, GetFileExInfoStandard, &attrs) &&
+		!(m_filePath.GetLength() >= MAX_PATH - 1 &&
+		  GetFileAttributesEx(ToExtendedWin32Path(m_filePath), GetFileExInfoStandard, &attrs)))
+	{
 		return false;
+	}
 	return CompareFileTime(&attrs.ftLastWriteTime, &m_lastWriteTime) != 0;
 }

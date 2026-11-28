@@ -137,7 +137,7 @@ static std::vector<CString> CommandLinePdfPaths()
 	{
 		CString path(argv[i]);
 		path.Trim();
-		if (path.IsEmpty() || !PathFileExists(path))
+		if (path.IsEmpty() || !PdfPathFileExists(path))
 			continue;
 
 		CString ext = path.Right(4);

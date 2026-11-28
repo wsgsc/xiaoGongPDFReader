@@ -1793,16 +1793,14 @@ bool SaveDocumentWithAnnotationsAndRotations(
 	const int expectedPages = pDoc->GetTotalPages();
 	const std::vector<char>& password = pDoc->GetPassword();
 
-	int slash = max(targetFilePath.ReverseFind(_T('\\')), targetFilePath.ReverseFind(_T('/')));
-	CString directory = (slash >= 0) ? targetFilePath.Left(slash + 1) : _T(".\\");
-	TCHAR tempFileName[MAX_PATH] = { 0 };
-	if (!::GetTempFileName(directory, _T("XGA"), 0, tempFileName))
+	CString tempFileName;
+	if (!CreateSiblingTempPdfFile(targetFilePath, _T("XGA"), tempFileName))
 	{
 		outErrorMsg = _T("无法在目标目录创建临时文件，请检查目录写入权限。");
 		return false;
 	}
 
-	const std::vector<char> utf8TempPath = WideToUtf8(CString(tempFileName));
+	const std::vector<char> utf8TempPath = WideToUtf8(tempFileName);
 	std::vector<std::pair<int, int>> savedOrigRotates;
 	fz_document* pCheckDoc = nullptr;
 	bool tempValid = false;
@@ -1899,7 +1897,7 @@ bool SaveDocumentWithAnnotationsAndRotations(
 
 	if (!tempValid)
 	{
-		::DeleteFile(tempFileName);
+		DeleteTempPdfFile(tempFileName);
 		if (outErrorMsg.IsEmpty())
 		{
 			outErrorMsg = _T("临时 PDF 文件写入或页数校验失败。");
@@ -1912,11 +1910,10 @@ bool SaveDocumentWithAnnotationsAndRotations(
 		onBeforeReplace(targetFilePath);
 	}
 
-	const bool moved = ::MoveFileEx(tempFileName, targetFilePath,
-		MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+	const bool moved = ReplaceTargetPdfFile(tempFileName, targetFilePath);
 	if (!moved)
 	{
-		::DeleteFile(tempFileName);
+		DeleteTempPdfFile(tempFileName);
 		outErrorMsg = _T("目标 PDF 文件正被其他程序占用或无写入权限，无法覆盖保存。");
 	}
 

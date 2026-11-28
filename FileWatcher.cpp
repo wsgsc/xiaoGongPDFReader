@@ -155,6 +155,23 @@ void CFileWatcher::StartDirWatch(DirWatchInfo* pInfo)
         OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
         NULL);
+    if (hDir == INVALID_HANDLE_VALUE && actualDir.GetLength() >= MAX_PATH - 1)
+    {
+        CString extDir = actualDir;
+        extDir.Replace(_T('/'), _T('\\'));
+        if (extDir.Left(2) == _T("\\\\") && extDir.Left(4) != _T("\\\\?\\"))
+            extDir = _T("\\\\?\\UNC\\") + extDir.Mid(2);
+        else if (extDir.GetLength() >= 2 && extDir[1] == _T(':'))
+            extDir = _T("\\\\?\\") + extDir;
+        hDir = CreateFile(
+            extDir,
+            FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            NULL,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+            NULL);
+    }
 
     if (hDir == INVALID_HANDLE_VALUE)
     {
