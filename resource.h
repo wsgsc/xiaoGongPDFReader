@@ -92,6 +92,9 @@
 #define IDC_SIDEBAR_HEADER               1105
 #define IDC_SIDEBAR_THUMB_LIST           1106
 #define IDC_SIDEBAR_ANNOT_LIST           1107
+#define IDC_PRINT_SUBSET_COMBO           1108
+#define IDC_PRINT_REVERSE                1109
+#define IDC_PRINT_PAGES_PREVIEW          1110
 #define IDD_PDF_EDIT_DIALOG             105
 #define IDD_PROGRESS_DIALOG             106
 #define IDD_PASSWORD_DIALOG             107
@@ -157,7 +160,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        137
 #define _APS_NEXT_COMMAND_VALUE         32809
-#define _APS_NEXT_CONTROL_VALUE         1108
+#define _APS_NEXT_CONTROL_VALUE         1111
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

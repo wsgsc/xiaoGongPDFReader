@@ -155,6 +155,76 @@ namespace
 		return NormalizeFullFilePath(path);
 	}
 
+	struct MonitorEnumContext
+	{
+		CRect targetRect;
+		CRect bestWorkRect{ 0, 0, 0, 0 };
+		long long bestOverlapArea = 0;
+		bool hasMonitor = false;
+	};
+
+	BOOL CALLBACK FindBestMonitorEnumProc(HMONITOR hMonitor, HDC, LPRECT, LPARAM dwData)
+	{
+		MonitorEnumContext* pCtx = reinterpret_cast<MonitorEnumContext*>(dwData);
+		MONITORINFO mi = { sizeof(MONITORINFO) };
+		if (!::GetMonitorInfo(hMonitor, &mi))
+			return TRUE;
+
+		CRect workRect(mi.rcWork);
+		CRect inter;
+		long long area = 0;
+		if (inter.IntersectRect(&pCtx->targetRect, &workRect))
+		{
+			area = static_cast<long long>(inter.Width()) * static_cast<long long>(inter.Height());
+		}
+
+		if (!pCtx->hasMonitor || area > pCtx->bestOverlapArea)
+		{
+			pCtx->hasMonitor = true;
+			pCtx->bestOverlapArea = area;
+			pCtx->bestWorkRect = workRect;
+		}
+		return TRUE;
+	}
+
+	CRect ClampWindowRectToConnectedMonitors(const CRect& savedRect)
+	{
+		int width = max(APP_MINWIDTH, savedRect.Width());
+		int height = max(APP_MINHEIGHT, savedRect.Height());
+
+		MonitorEnumContext enumCtx;
+		enumCtx.targetRect = savedRect;
+		::EnumDisplayMonitors(nullptr, nullptr, FindBestMonitorEnumProc,
+			reinterpret_cast<LPARAM>(&enumCtx));
+
+		CRect primaryWork(0, 0, ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN));
+		::SystemParametersInfo(SPI_GETWORKAREA, 0, &primaryWork, 0);
+		HMONITOR hPrimary = ::MonitorFromPoint(CPoint(0, 0), MONITOR_DEFAULTTOPRIMARY);
+		MONITORINFO primaryInfo = { sizeof(MONITORINFO) };
+		if (hPrimary && ::GetMonitorInfo(hPrimary, &primaryInfo))
+			primaryWork = primaryInfo.rcWork;
+
+		// 若原所在副屏已断开或可见重叠面积过小，自动回退到主显示器工作区居中显示
+		constexpr long long MIN_VISIBLE_OVERLAP_AREA = 120LL * TITLE_BAR_HEIGHT;
+		if (!enumCtx.hasMonitor || enumCtx.bestOverlapArea < MIN_VISIBLE_OVERLAP_AREA)
+		{
+			width = min(width, max(APP_MINWIDTH, primaryWork.Width()));
+			height = min(height, max(APP_MINHEIGHT, primaryWork.Height()));
+			const int left = primaryWork.left + max(0, (primaryWork.Width() - width) / 2);
+			const int top = primaryWork.top + max(0, (primaryWork.Height() - height) / 2);
+			return CRect(left, top, left + width, top + height);
+		}
+
+		const CRect& work = enumCtx.bestWorkRect;
+		width = min(width, max(APP_MINWIDTH, work.Width()));
+		height = min(height, max(APP_MINHEIGHT, work.Height()));
+		const int maxLeft = max(static_cast<int>(work.left), static_cast<int>(work.right) - width);
+		const int maxTop = max(static_cast<int>(work.top), static_cast<int>(work.bottom) - height);
+		const int left = max(static_cast<int>(work.left), min(static_cast<int>(savedRect.left), maxLeft));
+		const int top = max(static_cast<int>(work.top), min(static_cast<int>(savedRect.top), maxTop));
+		return CRect(left, top, left + width, top + height);
+	}
+
 	template<typename Key, typename Item>
 	void TrimBitmapCache(std::map<Key, Item>& cache, std::list<Key>& order,
 		bool oldestAtFront, size_t maxBytes, size_t maxEntries)
@@ -582,6 +652,111 @@ void CXiaoGongPDFDlg::SaveOpenTabs()
 	pApp->WriteProfileInt(_T("OpenTabs"), _T("Count"), count);
 }
 
+void CXiaoGongPDFDlg::SaveWindowPlacementState()
+{
+	if (!GetSafeHwnd() || !::IsWindow(GetSafeHwnd()))
+		return;
+
+	WINDOWPLACEMENT wp = { sizeof(WINDOWPLACEMENT) };
+	const BOOL gotWp = ::GetWindowPlacement(GetSafeHwnd(), &wp);
+
+	bool isMaximized = false;
+	if (m_isFullscreen)
+	{
+		isMaximized = m_wasMaximized;
+	}
+	else if (IsIconic())
+	{
+		isMaximized = gotWp && ((wp.flags & WPF_RESTORETOMAXIMIZED) != 0);
+	}
+	else
+	{
+		isMaximized = (IsZoomed() != FALSE);
+	}
+
+	CRect normalRect = m_lastNormalWindowRect;
+	if (!m_isFullscreen && !IsIconic() && !isMaximized)
+	{
+		CRect curRect;
+		GetWindowRect(&curRect);
+		if (curRect.Width() >= APP_MINWIDTH && curRect.Height() >= APP_MINHEIGHT)
+			normalRect = curRect;
+	}
+	else if ((normalRect.Width() < APP_MINWIDTH || normalRect.Height() < APP_MINHEIGHT) && gotWp)
+	{
+		normalRect = CRect(wp.rcNormalPosition);
+	}
+
+	if (normalRect.Width() < APP_MINWIDTH || normalRect.Height() < APP_MINHEIGHT)
+		return;
+
+	CWinApp* pApp = AfxGetApp();
+	if (!pApp)
+		return;
+	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Saved"), 1);
+	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Left"), normalRect.left);
+	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Top"), normalRect.top);
+	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Right"), normalRect.right);
+	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Bottom"), normalRect.bottom);
+	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Maximized"), isMaximized ? 1 : 0);
+}
+
+void CXiaoGongPDFDlg::RestoreWindowPlacementState()
+{
+	if (!GetSafeHwnd())
+		return;
+
+	CRect initialRect;
+	GetWindowRect(&initialRect);
+	m_lastNormalWindowRect = ClampWindowRectToConnectedMonitors(initialRect);
+
+	CWinApp* pApp = AfxGetApp();
+	const bool hasSaved = pApp &&
+		(pApp->GetProfileInt(_T("WindowPlacement"), _T("Saved"), 0) != 0);
+	if (!hasSaved)
+	{
+		if (initialRect != m_lastNormalWindowRect)
+		{
+			SetWindowPos(nullptr,
+				m_lastNormalWindowRect.left, m_lastNormalWindowRect.top,
+				m_lastNormalWindowRect.Width(), m_lastNormalWindowRect.Height(),
+				SWP_NOZORDER | SWP_NOACTIVATE);
+		}
+		m_windowPlacementRestored = true;
+		return;
+	}
+
+	const int left = static_cast<int>(pApp->GetProfileInt(
+		_T("WindowPlacement"), _T("Left"), m_lastNormalWindowRect.left));
+	const int top = static_cast<int>(pApp->GetProfileInt(
+		_T("WindowPlacement"), _T("Top"), m_lastNormalWindowRect.top));
+	const int right = static_cast<int>(pApp->GetProfileInt(
+		_T("WindowPlacement"), _T("Right"), m_lastNormalWindowRect.right));
+	const int bottom = static_cast<int>(pApp->GetProfileInt(
+		_T("WindowPlacement"), _T("Bottom"), m_lastNormalWindowRect.bottom));
+	const bool savedMaximized = (pApp->GetProfileInt(
+		_T("WindowPlacement"), _T("Maximized"), 0) != 0);
+
+	CRect savedRect(left, top, right, bottom);
+	if (savedRect.Width() >= 100 && savedRect.Height() >= 100 &&
+		savedRect.Width() <= 32768 && savedRect.Height() <= 32768)
+	{
+		m_lastNormalWindowRect = ClampWindowRectToConnectedMonitors(savedRect);
+	}
+
+	// 先设置还原态矩形（定位到目标显示器并记录还原尺寸），再按需切换最大化
+	SetWindowPos(nullptr,
+		m_lastNormalWindowRect.left, m_lastNormalWindowRect.top,
+		m_lastNormalWindowRect.Width(), m_lastNormalWindowRect.Height(),
+		SWP_NOZORDER | SWP_NOACTIVATE);
+	m_windowPlacementRestored = true;
+
+	if (savedMaximized)
+	{
+		ShowWindow(SW_MAXIMIZE);
+	}
+}
+
 void CXiaoGongPDFDlg::RestoreOpenTabs()
 {
 	CWinApp* pApp = AfxGetApp();
@@ -891,6 +1066,7 @@ BEGIN_MESSAGE_MAP(CXiaoGongPDFDlg, CDialogEx)
 	ON_MESSAGE(WM_TAB_REORDER_REQUEST, &CXiaoGongPDFDlg::OnTabReorder)    // 标签页拖拽重排消息
 	ON_MESSAGE(WM_TAB_CONTEXT_MENU, &CXiaoGongPDFDlg::OnTabContextMenu)   // 标签页右键菜单消息
 	ON_WM_SIZE()
+	ON_WM_WINDOWPOSCHANGED()
 	ON_MESSAGE(WM_USER + 101, &CXiaoGongPDFDlg::OnOpenInitialFile)  // 延迟打开初始文件
 	ON_MESSAGE(WM_PDF_LOAD_COMPLETE, &CXiaoGongPDFDlg::OnPDFLoadComplete)  // PDF后台加载完成
 	ON_MESSAGE(WM_PDF_LOAD_CANCELLED, &CXiaoGongPDFDlg::OnPDFLoadCancelled)
@@ -1499,10 +1675,11 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 	const int savedMode = AfxGetApp()->GetProfileInt(_T("Appearance"), _T("ReadingMode"), 0);
 	ApplyReadingMode(savedMode >= READING_NORMAL && savedMode <= READING_EYE ?
 		static_cast<ReadingMode>(savedMode) : READING_NORMAL);
+	RestoreWindowPlacementState();
 	CRect clientRect;
 	GetClientRect(&clientRect);
 	// OnSize 的基类处理依赖当前消息；初始化结束后再发送真正的 WM_SIZE。
-	PostMessage(WM_SIZE, SIZE_RESTORED,
+	PostMessage(WM_SIZE, IsZoomed() ? SIZE_MAXIMIZED : SIZE_RESTORED,
 		MAKELPARAM(clientRect.Width(), clientRect.Height()));
 	return TRUE;  // 除非将焦点设置到控件，否则返回 TRUE
 } 
@@ -2354,6 +2531,22 @@ void CXiaoGongPDFDlg::OnSize(UINT nType, int cx, int cy)
 		{
 			// 使用RDW_UPDATENOW强制立即处理WM_PAINT消息
 			m_pdfView.RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+		}
+	}
+}
+
+void CXiaoGongPDFDlg::OnWindowPosChanged(WINDOWPOS* lpwndpos)
+{
+	CDialogEx::OnWindowPosChanged(lpwndpos);
+
+	if (m_windowPlacementRestored && !m_isFullscreen &&
+		GetSafeHwnd() && !IsIconic() && !IsZoomed())
+	{
+		CRect rc;
+		GetWindowRect(&rc);
+		if (rc.Width() >= APP_MINWIDTH && rc.Height() >= APP_MINHEIGHT)
+		{
+			m_lastNormalWindowRect = rc;
 		}
 	}
 }
@@ -3768,6 +3961,13 @@ void CXiaoGongPDFDlg::ExitFullscreen()
 	m_suppressResizeRender = true;
 	if (m_wasMaximized)
 	{
+		if (m_lastNormalWindowRect.Width() >= APP_MINWIDTH &&
+			m_lastNormalWindowRect.Height() >= APP_MINHEIGHT)
+		{
+			SetWindowPos(NULL, m_lastNormalWindowRect.left, m_lastNormalWindowRect.top,
+				m_lastNormalWindowRect.Width(), m_lastNormalWindowRect.Height(),
+				SWP_NOZORDER | SWP_NOACTIVATE);
+		}
 		ShowWindow(SW_MAXIMIZE);
 		CRect clientRect;
 		GetClientRect(&clientRect);
@@ -4368,11 +4568,22 @@ void CXiaoGongPDFDlg::onMenuPrint()
 			return;
 		}
 
-		int startPage = max(0, printDlg.m_pageFrom - 1);
-		int endPage = min(m_totalPages - 1, printDlg.m_pageTo - 1);
-		if (startPage > endPage)
+		if (!printDlg.m_bPrintAll)
 		{
-			MessageBox(_T("打印页码范围无效，请重试。"), _T("提示"), MB_OK | MB_ICONWARNING);
+			printDlg.m_pageFrom = max(1, min(printDlg.m_pageFrom, m_totalPages));
+			printDlg.m_pageTo = max(1, min(printDlg.m_pageTo, m_totalPages));
+			if (printDlg.m_pageFrom > printDlg.m_pageTo)
+			{
+				MessageBox(_T("打印页码范围无效，请重试。"), _T("提示"), MB_OK | MB_ICONWARNING);
+				return;
+			}
+		}
+
+		const std::vector<int> pagesToPrint = printDlg.BuildSelectedPages(m_totalPages);
+		if (pagesToPrint.empty())
+		{
+			MessageBox(_T("所选页码范围内没有符合奇偶页筛选条件的页面。"),
+				_T("提示"), MB_OK | MB_ICONWARNING);
 			return;
 		}
 
@@ -4414,7 +4625,7 @@ void CXiaoGongPDFDlg::onMenuPrint()
 			return;
 		}
 
-		// 确定要打印的页面范围（已在上方重新校验并钳制到有效区间）
+		// 确定要打印的页面列表（已按奇偶页筛选与正/逆序排列生成）
 		CProgressDlg progress(this);
 		progress.SetLoadCancelNotification(false);
 		if (!progress.Create(IDD_PROGRESS_DIALOG, this))
@@ -4431,7 +4642,7 @@ void CXiaoGongPDFDlg::onMenuPrint()
 		progress.EnableWindow(TRUE);
 		long long completedPages = 0;
 		const long long totalPagesToPrint =
-			static_cast<long long>(endPage - startPage + 1) * printDlg.m_copies;
+			static_cast<long long>(pagesToPrint.size()) * printDlg.m_copies;
 		auto printPage = [&](int pageNum) -> bool
 		{
 			CString status;
@@ -4474,11 +4685,13 @@ void CXiaoGongPDFDlg::onMenuPrint()
 
 			if (printDlg.m_bCollate)
 			{
-				// 自动分页：逐份打印 (1,2,3) (1,2,3) (1,2,3)
+				// 自动分页：逐份按序输出
 				for (int copy = 0; copy < totalCopies && !failed; copy++)
 				{
-					for (int pageNum = startPage; pageNum <= endPage && !failed; pageNum++)
+					for (int pageNum : pagesToPrint)
 					{
+						if (failed)
+							break;
 						failed = !printPage(pageNum);
 						if (failed) failedPage = pageNum;
 					}
@@ -4486,9 +4699,11 @@ void CXiaoGongPDFDlg::onMenuPrint()
 			}
 			else
 			{
-				// 不自动分页：按页打印 (1,1,1) (2,2,2) (3,3,3)
-				for (int pageNum = startPage; pageNum <= endPage && !failed; pageNum++)
+				// 不自动分页：逐页按份输出
+				for (int pageNum : pagesToPrint)
 				{
+					if (failed)
+						break;
 					for (int copy = 0; copy < totalCopies && !failed; copy++)
 					{
 						failed = !printPage(pageNum);
@@ -5765,6 +5980,7 @@ void CXiaoGongPDFDlg::OnDestroy()
 	m_fileWatcher.Stop();
 	m_deferredFileChanges.clear();
 	KillTimer(TIMER_ID_PAGE_PREFETCH);
+	SaveWindowPlacementState();
 	if (m_sessionRestoreStarted)
 		SaveOpenTabs();
 	FinishInlineTextAnnot(true);

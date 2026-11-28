@@ -190,9 +190,11 @@ private:
 
 	CCriticalSection m_renderLock;
 
-	// 全屏状态保存
+	// 全屏与窗口状态保存
 	bool m_isFullscreen;
 	CRect m_windowRect;
+	CRect m_lastNormalWindowRect{ 0, 0, 0, 0 };
+	bool m_windowPlacementRestored = false;
 	bool m_wasMaximized;
 	ZoomMode m_savedZoomMode;
 	float m_savedCustomZoom;
@@ -383,6 +385,7 @@ protected:
 	void AppendOutlineItems(const fz_outline* pOutline, HTREEITEM parent);
 	afx_msg void OnOutlineSelectionChanged(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnSize(UINT nType, int cx, int cy);
+	afx_msg void OnWindowPosChanged(WINDOWPOS* lpwndpos);
 	afx_msg LRESULT OnOpenInitialFile(WPARAM wParam, LPARAM lParam);
 	afx_msg LRESULT OnPDFLoadComplete(WPARAM wParam, LPARAM lParam);
 	afx_msg LRESULT OnPDFLoadCancelled(WPARAM wParam, LPARAM lParam);
@@ -448,6 +451,8 @@ protected:
 	void RestoreReadingPosition(CPDFDocument* pDoc);
 	void SaveOpenTabs();
 	void RestoreOpenTabs();
+	void SaveWindowPlacementState();
+	void RestoreWindowPlacementState();
 	void OpenNextRestoredTab();
 	void CloseProgressDialog(PDFLoadParams* pParams);
 	void ReleaseLoadThread(PDFLoadParams* pParams);

@@ -6,6 +6,13 @@
 #include <mupdf/fitz.h>
 #include "resource.h"
 
+enum class PrintPageSubset
+{
+	All = 0,
+	OddOnly = 1,
+	EvenOnly = 2
+};
+
 class CCustomPrintDlg : public CDialogEx
 {
 public:
@@ -21,6 +28,10 @@ public:
 	int m_copies;
 	BOOL m_bCollate;
 	BOOL m_bDuplex;
+	PrintPageSubset m_pageSubset;
+	BOOL m_bReverse;
+
+	std::vector<int> BuildSelectedPages(int maxDocPages = -1) const;
 
 	DEVMODE* GetDevMode()
 	{
@@ -35,6 +46,7 @@ protected:
 	afx_msg void OnPrinterChange();
 	afx_msg void OnPrintAllRadio();
 	afx_msg void OnPrintRangeRadio();
+	afx_msg void OnPrintOptionChanged();
 	afx_msg void OnPrinterProperties();
 
 	DECLARE_MESSAGE_MAP()
@@ -49,10 +61,16 @@ private:
 	CEdit m_copiesEdit;
 	CButton m_collateCheck;
 	CButton m_duplexCheck;
+	CComboBox m_subsetCombo;
+	CButton m_reverseCheck;
+	CStatic m_pagesPreviewStatic;
 	std::vector<DWORD> m_devMode;
 
+	static std::vector<int> FilterAndOrderPages(
+		int fromPage1Based, int toPage1Based, PrintPageSubset subset, bool reverseOrder);
 	void EnumeratePrinters();
 	void UpdateControls();
+	void UpdatePagePreview();
 };
 
 bool PrintPDFPageToDC(CDC& dcPrint, fz_context* ctx, fz_document* doc,

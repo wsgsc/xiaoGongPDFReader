@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "framework.h"
+#include <algorithm>
 #include <cmath>
 #include <mupdf/fitz.h>
 #include "CustomPrintDlg.h"
@@ -43,6 +44,10 @@ BEGIN_MESSAGE_MAP(CCustomPrintDlg, CDialogEx)
 	ON_CBN_SELCHANGE(IDC_PRINTER_COMBO, &CCustomPrintDlg::OnPrinterChange)
 	ON_BN_CLICKED(IDC_PRINT_ALL, &CCustomPrintDlg::OnPrintAllRadio)
 	ON_BN_CLICKED(IDC_PRINT_RANGE, &CCustomPrintDlg::OnPrintRangeRadio)
+	ON_CBN_SELCHANGE(IDC_PRINT_SUBSET_COMBO, &CCustomPrintDlg::OnPrintOptionChanged)
+	ON_BN_CLICKED(IDC_PRINT_REVERSE, &CCustomPrintDlg::OnPrintOptionChanged)
+	ON_EN_CHANGE(IDC_PAGE_FROM, &CCustomPrintDlg::OnPrintOptionChanged)
+	ON_EN_CHANGE(IDC_PAGE_TO, &CCustomPrintDlg::OnPrintOptionChanged)
 	ON_BN_CLICKED(IDC_PRINTER_PROPERTIES, &CCustomPrintDlg::OnPrinterProperties)
 END_MESSAGE_MAP()
 
@@ -54,6 +59,8 @@ CCustomPrintDlg::CCustomPrintDlg(int totalPages, CWnd* pParent)
 	, m_copies(1)
 	, m_bCollate(TRUE)
 	, m_bDuplex(FALSE)
+	, m_pageSubset(PrintPageSubset::All)
+	, m_bReverse(FALSE)
 	, m_totalPages(totalPages)
 {
 }
@@ -73,6 +80,9 @@ void CCustomPrintDlg::DoDataExchange(CDataExchange* pDX)
 	DDX_Control(pDX, IDC_COPIES, m_copiesEdit);
 	DDX_Control(pDX, IDC_COLLATE, m_collateCheck);
 	DDX_Control(pDX, IDC_DUPLEX, m_duplexCheck);
+	DDX_Control(pDX, IDC_PRINT_SUBSET_COMBO, m_subsetCombo);
+	DDX_Control(pDX, IDC_PRINT_REVERSE, m_reverseCheck);
+	DDX_Control(pDX, IDC_PRINT_PAGES_PREVIEW, m_pagesPreviewStatic);
 }
 
 BOOL CCustomPrintDlg::OnInitDialog()
@@ -95,7 +105,14 @@ BOOL CCustomPrintDlg::OnInitDialog()
 	m_collateCheck.SetCheck(BST_CHECKED);
 	m_duplexCheck.SetCheck(BST_UNCHECKED);
 
+	m_subsetCombo.AddString(_T("全部页面（奇偶页）"));
+	m_subsetCombo.AddString(_T("仅打印奇数页 (1, 3, 5...)"));
+	m_subsetCombo.AddString(_T("仅打印偶数页 (2, 4, 6...)"));
+	m_subsetCombo.SetCurSel(static_cast<int>(m_pageSubset));
+	m_reverseCheck.SetCheck(m_bReverse ? BST_CHECKED : BST_UNCHECKED);
+
 	UpdateControls();
+	UpdatePagePreview();
 
 	return TRUE;
 }
@@ -137,11 +154,112 @@ void CCustomPrintDlg::EnumeratePrinters()
 	}
 }
 
+std::vector<int> CCustomPrintDlg::FilterAndOrderPages(
+	int fromPage1Based, int toPage1Based, PrintPageSubset subset, bool reverseOrder)
+{
+	std::vector<int> pages;
+	if (fromPage1Based < 1 || toPage1Based < fromPage1Based)
+		return pages;
+
+	pages.reserve(static_cast<size_t>(toPage1Based - fromPage1Based + 1));
+	for (int page1Based = fromPage1Based; page1Based <= toPage1Based; ++page1Based)
+	{
+		if (subset == PrintPageSubset::OddOnly && (page1Based % 2) == 0)
+			continue;
+		if (subset == PrintPageSubset::EvenOnly && (page1Based % 2) != 0)
+			continue;
+		pages.push_back(page1Based - 1);
+	}
+
+	if (reverseOrder && pages.size() > 1)
+	{
+		std::reverse(pages.begin(), pages.end());
+	}
+	return pages;
+}
+
+std::vector<int> CCustomPrintDlg::BuildSelectedPages(int maxDocPages) const
+{
+	const int limit = (maxDocPages > 0) ? maxDocPages : m_totalPages;
+	if (limit <= 0)
+		return {};
+
+	const int fromPage = m_bPrintAll ? 1 : m_pageFrom;
+	const int toPage = m_bPrintAll ? limit : m_pageTo;
+	if (fromPage < 1 || toPage < 1 || fromPage > limit || toPage > limit || fromPage > toPage)
+		return {};
+
+	return FilterAndOrderPages(fromPage, toPage, m_pageSubset, m_bReverse != FALSE);
+}
+
 void CCustomPrintDlg::UpdateControls()
 {
 	BOOL bEnableRange = (m_printRangeRadio.GetCheck() == BST_CHECKED);
 	m_pageFromEdit.EnableWindow(bEnableRange);
 	m_pageToEdit.EnableWindow(bEnableRange);
+}
+
+void CCustomPrintDlg::UpdatePagePreview()
+{
+	if (!m_pagesPreviewStatic.GetSafeHwnd() || !m_subsetCombo.GetSafeHwnd())
+		return;
+
+	int fromPage = 1;
+	int toPage = m_totalPages;
+	if (m_printRangeRadio.GetCheck() == BST_CHECKED)
+	{
+		CString strFrom, strTo;
+		m_pageFromEdit.GetWindowText(strFrom);
+		m_pageToEdit.GetWindowText(strTo);
+		fromPage = _ttoi(strFrom);
+		toPage = _ttoi(strTo);
+		if (fromPage < 1 || toPage < 1 || fromPage > m_totalPages ||
+			toPage > m_totalPages || fromPage > toPage)
+		{
+			CString invalidTip;
+			invalidTip.Format(_T("提示：请输入 1 到 %d 之间的有效起止页码"), m_totalPages);
+			m_pagesPreviewStatic.SetWindowText(invalidTip);
+			return;
+		}
+	}
+
+	const int selSubset = m_subsetCombo.GetCurSel();
+	const PrintPageSubset subset = (selSubset == 1) ? PrintPageSubset::OddOnly :
+		((selSubset == 2) ? PrintPageSubset::EvenOnly : PrintPageSubset::All);
+	const bool reverseOrder = (m_reverseCheck.GetCheck() == BST_CHECKED);
+
+	const std::vector<int> pages = FilterAndOrderPages(fromPage, toPage, subset, reverseOrder);
+	if (pages.empty())
+	{
+		m_pagesPreviewStatic.SetWindowText(subset == PrintPageSubset::OddOnly ?
+			_T("提示：当前页码范围内没有可打印的奇数页") :
+			_T("提示：当前页码范围内没有可打印的偶数页"));
+		return;
+	}
+
+	CString preview;
+	if (pages.size() == 1)
+	{
+		preview.Format(_T("共将输出 1 页（第 %d 页）"), pages.front() + 1);
+	}
+	else if (pages.size() <= 5)
+	{
+		CString seq;
+		for (size_t i = 0; i < pages.size(); ++i)
+		{
+			CString item;
+			item.Format(i == 0 ? _T("%d") : _T(", %d"), pages[i] + 1);
+			seq += item;
+		}
+		preview.Format(_T("共将输出 %d 页（打印顺序：第 %s 页）"),
+			static_cast<int>(pages.size()), seq.GetString());
+	}
+	else
+	{
+		preview.Format(_T("共将输出 %d 页（打印顺序：第 %d, %d, %d ... %d 页）"),
+			static_cast<int>(pages.size()), pages[0] + 1, pages[1] + 1, pages[2] + 1, pages.back() + 1);
+	}
+	m_pagesPreviewStatic.SetWindowText(preview);
 }
 
 void CCustomPrintDlg::OnPrinterChange()
@@ -157,11 +275,18 @@ void CCustomPrintDlg::OnPrinterChange()
 void CCustomPrintDlg::OnPrintAllRadio()
 {
 	UpdateControls();
+	UpdatePagePreview();
 }
 
 void CCustomPrintDlg::OnPrintRangeRadio()
 {
 	UpdateControls();
+	UpdatePagePreview();
+}
+
+void CCustomPrintDlg::OnPrintOptionChanged()
+{
+	UpdatePagePreview();
 }
 
 void CCustomPrintDlg::OnPrinterProperties()
@@ -263,6 +388,20 @@ void CCustomPrintDlg::OnOK()
 
 	m_bCollate = (m_collateCheck.GetCheck() == BST_CHECKED);
 	m_bDuplex = (m_duplexCheck.GetCheck() == BST_CHECKED);
+	const int subsetSel = m_subsetCombo.GetCurSel();
+	m_pageSubset = (subsetSel == 1) ? PrintPageSubset::OddOnly :
+		((subsetSel == 2) ? PrintPageSubset::EvenOnly : PrintPageSubset::All);
+	m_bReverse = (m_reverseCheck.GetCheck() == BST_CHECKED);
+
+	if (BuildSelectedPages().empty())
+	{
+		MessageBox(m_pageSubset == PrintPageSubset::OddOnly ?
+			_T("所选页码范围内没有可打印的奇数页，请调整打印范围或奇偶页设置。") :
+			_T("所选页码范围内没有可打印的偶数页，请调整打印范围或奇偶页设置。"),
+			_T("提示"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+
 	const DWORD duplexCap = DeviceCapabilities(m_printerName, NULL, DC_DUPLEX, NULL, NULL);
 	if (m_bDuplex && (duplexCap == 0 || duplexCap == GDI_ERROR))
 	{
