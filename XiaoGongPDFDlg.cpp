@@ -1073,6 +1073,7 @@ BEGIN_MESSAGE_MAP(CXiaoGongPDFDlg, CDialogEx)
 	ON_MESSAGE(WM_SEARCH_COMPLETE, &CXiaoGongPDFDlg::OnSearchComplete)  // 搜索后台完成
 	ON_MESSAGE(WM_SEARCH_PROGRESS, &CXiaoGongPDFDlg::OnSearchProgress)
 	ON_MESSAGE(WM_FILE_CHANGED, &CXiaoGongPDFDlg::OnFileChanged)  // 文件变化通知
+	ON_MESSAGE(WM_APPCOMMAND, &CXiaoGongPDFDlg::OnAppCommandMsg)
 	ON_WM_TIMER()
 	ON_WM_MOUSEWHEEL()
 	ON_WM_CAPTURECHANGED()
@@ -1845,13 +1846,194 @@ HCURSOR CXiaoGongPDFDlg::OnQueryDragIcon()
 }
 
 // ============================================================================
-// 统一的页面跳转函数
+// 统一的页面跳转与阅读位置历史栈（后退 / 前进）
 // ============================================================================
-void CXiaoGongPDFDlg::GoToPage(int pageNumber)
+bool CXiaoGongPDFDlg::CaptureCurrentReadingHistoryEntry(ReadingHistoryEntry& outEntry) const
+{
+	if (!m_doc || m_totalPages <= 0 || m_currentPage < 0 || m_currentPage >= m_totalPages)
+		return false;
+
+	outEntry = ReadingHistoryEntry{};
+	outEntry.pageNumber = m_currentPage;
+	outEntry.rawScrollY = max(0, m_scrollPosition);
+	outEntry.rawScrollX = max(0, m_scrollPositionH);
+	outEntry.capturedScale = m_uniformScale;
+
+	if (m_currentPage < static_cast<int>(m_pageRowTops.size()) &&
+		m_currentPage < static_cast<int>(m_pageRowHeights.size()) &&
+		m_pageRowHeights[m_currentPage] > 0)
+	{
+		const int rowTop = m_pageRowTops[m_currentPage];
+		const int rowHeight = m_pageRowHeights[m_currentPage];
+		outEntry.pageOffsetRatioY = static_cast<float>(m_scrollPosition - rowTop) /
+			static_cast<float>(rowHeight);
+	}
+
+	if (m_totalScrollWidth > 0)
+	{
+		outEntry.pageOffsetRatioX = static_cast<float>(m_scrollPositionH) /
+			static_cast<float>(m_totalScrollWidth);
+	}
+	return true;
+}
+
+void CXiaoGongPDFDlg::CommitNavigationHistoryIfMoved(
+	const ReadingHistoryEntry& beforeEntry, int minPixelDelta)
+{
+	if (m_isRestoringNavHistory)
+		return;
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || beforeEntry.pageNumber < 0)
+		return;
+
+	if (m_currentPage != beforeEntry.pageNumber ||
+		abs(m_scrollPosition - beforeEntry.rawScrollY) >= minPixelDelta)
+	{
+		pDoc->PushNavigationPoint(beforeEntry);
+	}
+}
+
+bool CXiaoGongPDFDlg::ApplyReadingHistoryEntry(const ReadingHistoryEntry& entry)
+{
+	if (!m_doc || m_totalPages <= 0 || m_pageYPositions.empty())
+		return false;
+
+	FinishInlineTextAnnot(false);
+	ClearActiveCaptureRect();
+
+	const int targetPage = max(0, min(entry.pageNumber, m_totalPages - 1));
+	m_isRestoringNavHistory = true;
+	m_currentPage = targetPage;
+
+	CRect viewRect;
+	m_pdfView.GetClientRect(&viewRect);
+	const int viewH = max(1, viewRect.Height());
+	const int viewW = max(1, viewRect.Width());
+	const int maxScrollV = max(0, m_totalScrollHeight - viewH);
+
+	int targetScrollY = entry.rawScrollY;
+	if (entry.capturedScale <= 0.0f || fabs(m_uniformScale - entry.capturedScale) >= 0.0005f)
+	{
+		if (targetPage < static_cast<int>(m_pageRowTops.size()) &&
+			targetPage < static_cast<int>(m_pageRowHeights.size()))
+		{
+			const int rowTop = m_pageRowTops[targetPage];
+			const int rowHeight = m_pageRowHeights[targetPage];
+			targetScrollY = rowTop + static_cast<int>(std::round(entry.pageOffsetRatioY * rowHeight));
+		}
+		else if (targetPage < static_cast<int>(m_pageYPositions.size()))
+		{
+			targetScrollY = m_pageYPositions[targetPage];
+		}
+	}
+	m_scrollPosition = max(0, min(targetScrollY, maxScrollV));
+
+	const int horizContentWidth = GetVisibleHorizontalContentWidth(viewH);
+	const int maxScrollH = max(0, horizContentWidth - viewW);
+	if (maxScrollH > 0)
+	{
+		int targetScrollX = entry.rawScrollX;
+		if (entry.capturedScale <= 0.0f || fabs(m_uniformScale - entry.capturedScale) >= 0.0005f)
+		{
+			targetScrollX = static_cast<int>(std::round(entry.pageOffsetRatioX * m_totalScrollWidth));
+		}
+		m_scrollPositionH = max(0, min(targetScrollX, maxScrollH));
+	}
+	else
+	{
+		m_scrollPositionH = 0;
+	}
+	m_panOffset = CPoint(0, 0);
+
+	UpdateScrollBar();
+	RenderVisiblePages();
+	if (targetPage < static_cast<int>(m_pageYPositions.size()) &&
+		targetPage < static_cast<int>(m_pageHeights.size()))
+	{
+		const int pTop = m_pageYPositions[targetPage];
+		const int pBottom = pTop + m_pageHeights[targetPage];
+		if (pBottom >= m_scrollPosition && pTop <= m_scrollPosition + viewH)
+			m_currentPage = targetPage;
+	}
+	UpdatePageControls();
+	m_thumbnailListWnd.SetCurrentPage(m_currentPage, true);
+	m_isRestoringNavHistory = false;
+	return true;
+}
+
+bool CXiaoGongPDFDlg::NavigateReadingHistoryBack()
+{
+	CPDFDocument* pDoc = GetActiveDocument();
+	ReadingHistoryEntry currentEntry;
+	if (!pDoc || !m_doc || !CaptureCurrentReadingHistoryEntry(currentEntry))
+		return false;
+
+	ReadingHistoryEntry targetEntry;
+	if (!pDoc->PopBackNavigation(currentEntry, targetEntry))
+	{
+		SetStatusBarMessage(_T("没有可返回的上一阅读位置"));
+		return false;
+	}
+
+	if (!ApplyReadingHistoryEntry(targetEntry))
+		return false;
+
+	CString tip;
+	tip.Format(_T("已返回上一阅读位置（第 %d 页）"), m_currentPage + 1);
+	SetStatusBarMessage(tip);
+	return true;
+}
+
+bool CXiaoGongPDFDlg::NavigateReadingHistoryForward()
+{
+	CPDFDocument* pDoc = GetActiveDocument();
+	ReadingHistoryEntry currentEntry;
+	if (!pDoc || !m_doc || !CaptureCurrentReadingHistoryEntry(currentEntry))
+		return false;
+
+	ReadingHistoryEntry targetEntry;
+	if (!pDoc->PopForwardNavigation(currentEntry, targetEntry))
+	{
+		SetStatusBarMessage(_T("没有可前进的下一阅读位置"));
+		return false;
+	}
+
+	if (!ApplyReadingHistoryEntry(targetEntry))
+		return false;
+
+	CString tip;
+	tip.Format(_T("已前进到下一阅读位置（第 %d 页）"), m_currentPage + 1);
+	SetStatusBarMessage(tip);
+	return true;
+}
+
+LRESULT CXiaoGongPDFDlg::OnAppCommandMsg(WPARAM wParam, LPARAM lParam)
+{
+	if (m_doc && m_totalPages > 0 && !IsEditControlFocused() && !m_inlineAnnot.active)
+	{
+		const short cmd = GET_APPCOMMAND_LPARAM(lParam);
+		if (cmd == APPCOMMAND_BROWSER_BACKWARD)
+		{
+			NavigateReadingHistoryBack();
+			return TRUE;
+		}
+		if (cmd == APPCOMMAND_BROWSER_FORWARD)
+		{
+			NavigateReadingHistoryForward();
+			return TRUE;
+		}
+	}
+	return DefWindowProc(WM_APPCOMMAND, wParam, lParam);
+}
+
+void CXiaoGongPDFDlg::GoToPage(int pageNumber, bool recordHistory)
 {
 	// 验证页码范围
 	if (pageNumber < 0 || pageNumber >= m_totalPages)
 		return;
+
+	ReadingHistoryEntry beforeEntry;
+	const bool hadBefore = recordHistory && CaptureCurrentReadingHistoryEntry(beforeEntry);
 
 	ClearActiveCaptureRect();
 	m_currentPage = pageNumber;
@@ -1876,6 +2058,9 @@ void CXiaoGongPDFDlg::GoToPage(int pageNumber)
 		UpdatePageControls();
 	}
 	m_thumbnailListWnd.SetCurrentPage(m_currentPage, true);
+
+	if (hadBefore)
+		CommitNavigationHistoryIfMoved(beforeEntry);
 }
 
 // 逐个恢复标签页，等待每次后台加载完成后继续。
@@ -2767,13 +2952,13 @@ void CXiaoGongPDFDlg::OnBtnFirst()
 void CXiaoGongPDFDlg::OnBtnPrevPage()
 {
 	if (m_doc && m_currentPage > 0)
-		GoToPage(GetPrevSpreadPage(m_currentPage));
+		GoToPage(GetPrevSpreadPage(m_currentPage), false);
 }
 
 void CXiaoGongPDFDlg::OnBtnNextPage()
 {
 	if (m_doc && m_currentPage + 1 < m_totalPages)
-		GoToPage(GetNextSpreadPage(m_currentPage));
+		GoToPage(GetNextSpreadPage(m_currentPage), false);
 }
 
 void CXiaoGongPDFDlg::OnBtnLast()
@@ -3394,22 +3579,22 @@ void CXiaoGongPDFDlg::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 	{
 	case VK_LEFT:  // 左方向键 - 上一页/上一对页
 		if (m_currentPage > 0)
-			GoToPage(GetPrevSpreadPage(m_currentPage));
+			GoToPage(GetPrevSpreadPage(m_currentPage), false);
 		break;
 
 	case VK_RIGHT:  // 右方向键 - 下一页/下一对页
 		if (m_currentPage < m_totalPages - 1)
-			GoToPage(GetNextSpreadPage(m_currentPage));
+			GoToPage(GetNextSpreadPage(m_currentPage), false);
 		break;
 
 	case VK_PRIOR:  // Page Up键 - 上一页/上一对页
 		if (m_currentPage > 0)
-			GoToPage(GetPrevSpreadPage(m_currentPage));
+			GoToPage(GetPrevSpreadPage(m_currentPage), false);
 		break;
 
 	case VK_NEXT:  // Page Down键 - 下一页/下一对页
 		if (m_currentPage < m_totalPages - 1)
-			GoToPage(GetNextSpreadPage(m_currentPage));
+			GoToPage(GetNextSpreadPage(m_currentPage), false);
 		break;
 
 	case VK_HOME:  // Home键 - 首页
@@ -3430,6 +3615,53 @@ void CXiaoGongPDFDlg::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 
 BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 {
+	// 鼠标侧键（XBUTTON1 后退 / XBUTTON2 前进）：全局拦截主窗口及子控件，避免连点变为 DBLCLK 漏触发或触发重复 APPCOMMAND
+	if (m_doc && m_totalPages > 0 && GetSafeHwnd() &&
+		(pMsg->hwnd == GetSafeHwnd() || ::IsChild(GetSafeHwnd(), pMsg->hwnd)))
+	{
+		if (pMsg->message == WM_XBUTTONDOWN || pMsg->message == WM_XBUTTONDBLCLK)
+		{
+			const WORD xBtn = GET_XBUTTON_WPARAM(pMsg->wParam);
+			if (xBtn == XBUTTON1)
+			{
+				NavigateReadingHistoryBack();
+				return TRUE;
+			}
+			if (xBtn == XBUTTON2)
+			{
+				NavigateReadingHistoryForward();
+				return TRUE;
+			}
+		}
+		else if (pMsg->message == WM_XBUTTONUP)
+		{
+			const WORD xBtn = GET_XBUTTON_WPARAM(pMsg->wParam);
+			if (xBtn == XBUTTON1 || xBtn == XBUTTON2)
+				return TRUE;
+		}
+	}
+
+	// Alt + 左/右方向键（Windows 下 Alt 组合键以 WM_SYSKEYDOWN 分发）：后退 / 前进阅读位置
+	if ((pMsg->message == WM_SYSKEYDOWN || pMsg->message == WM_KEYDOWN) &&
+		(pMsg->wParam == VK_LEFT || pMsg->wParam == VK_RIGHT))
+	{
+		const bool altDown = ((GetKeyState(VK_MENU) & 0x8000) != 0) ||
+			((HIWORD(pMsg->lParam) & KF_ALTDOWN) != 0);
+		const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+		const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+		if (altDown && !ctrlDown && !shiftDown && !IsEditControlFocused() && !m_inlineAnnot.active)
+		{
+			if (m_doc && m_totalPages > 0)
+			{
+				if (pMsg->wParam == VK_LEFT)
+					NavigateReadingHistoryBack();
+				else
+					NavigateReadingHistoryForward();
+			}
+			return TRUE;
+		}
+	}
+
 	if (pMsg->message == WM_LBUTTONDOWN && !m_isFullscreen &&
 		m_tabCtrl.GetSafeHwnd() && m_tabCtrl.IsWindowVisible() &&
 		pMsg->hwnd == GetSafeHwnd())
@@ -6627,8 +6859,11 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 
 		if (linkHit.kind == PdfLinkKind::Internal && linkHit.targetPage >= 0)
 		{
+			ReadingHistoryEntry beforeLinkEntry;
+			const bool hadBeforeLink = CaptureCurrentReadingHistoryEntry(beforeLinkEntry);
+
 			::SetCursor(::LoadCursor(nullptr, IDC_ARROW));
-			GoToPage(linkHit.targetPage);
+			GoToPage(linkHit.targetPage, false);
 			if (linkHit.targetY >= 0.0f || linkHit.targetX >= 0.0f)
 			{
 				fz_rect bounds;
@@ -6652,6 +6887,8 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 					}
 				}
 			}
+			if (hadBeforeLink)
+				CommitNavigationHistoryIfMoved(beforeLinkEntry);
 			return;
 		}
 		else if (linkHit.kind == PdfLinkKind::External)
@@ -7185,7 +7422,9 @@ void CXiaoGongPDFDlg::OnContextMenu(CWnd* pWnd, CPoint point)
 
 	enum PageContextCmd
 	{
-		CMD_CTX_COPY_TEXT = 1,
+		CMD_CTX_NAV_BACK = 1,
+		CMD_CTX_NAV_FORWARD,
+		CMD_CTX_COPY_TEXT,
 		CMD_CTX_ANNOT_HIGHLIGHT,
 		CMD_CTX_ANNOT_UNDERLINE,
 		CMD_CTX_ANNOT_STRIKEOUT,
@@ -7204,8 +7443,19 @@ void CXiaoGongPDFDlg::OnContextMenu(CWnd* pWnd, CPoint point)
 		return;
 
 	bool hasTopGroup = false;
+	CPDFDocument* pActiveDoc = GetActiveDocument();
+	if (pActiveDoc && (pActiveDoc->CanNavigateBack() || pActiveDoc->CanNavigateForward()))
+	{
+		popup.AppendMenu(MF_STRING | (pActiveDoc->CanNavigateBack() ? 0 : MF_GRAYED),
+			CMD_CTX_NAV_BACK, _T("返回上一阅读位置\tAlt+←"));
+		popup.AppendMenu(MF_STRING | (pActiveDoc->CanNavigateForward() ? 0 : MF_GRAYED),
+			CMD_CTX_NAV_FORWARD, _T("前进下一阅读位置\tAlt+→"));
+		hasTopGroup = true;
+	}
 	if (m_hasSelection && !m_selectionQuads.empty())
 	{
+		if (hasTopGroup)
+			popup.AppendMenu(MF_SEPARATOR);
 		if (!m_selectedText.IsEmpty())
 			popup.AppendMenu(MF_STRING, CMD_CTX_COPY_TEXT, _T("复制选中文本\tCtrl+C"));
 		popup.AppendMenu(MF_STRING, CMD_CTX_ANNOT_HIGHLIGHT, _T("高亮选中文本\tCtrl+H"));
@@ -7253,6 +7503,12 @@ void CXiaoGongPDFDlg::OnContextMenu(CWnd* pWnd, CPoint point)
 
 	switch (cmd)
 	{
+	case CMD_CTX_NAV_BACK:
+		NavigateReadingHistoryBack();
+		break;
+	case CMD_CTX_NAV_FORWARD:
+		NavigateReadingHistoryForward();
+		break;
 	case CMD_CTX_COPY_TEXT:
 		CopySelectionToClipboard();
 		break;
@@ -8786,6 +9042,8 @@ void CXiaoGongPDFDlg::NavigateToSearchMatch(int index)
 		m_updatingSearchResultsList = false;
 	}
 	const int targetPage = m_searchMatches[index].pageNumber;
+	ReadingHistoryEntry beforeMatchEntry;
+	const bool hadBeforeMatch = CaptureCurrentReadingHistoryEntry(beforeMatchEntry);
 	const int prevScrollY = m_scrollPosition;
 	const int prevScrollX = m_scrollPositionH;
 	m_currentPage = targetPage;
@@ -8794,6 +9052,8 @@ void CXiaoGongPDFDlg::NavigateToSearchMatch(int index)
 	// 若匹配项已在可视区域内未触发滚动，仍需重绘一次以移动当前橙色高亮框
 	if (m_scrollPosition == prevScrollY && m_scrollPositionH == prevScrollX)
 		RenderVisiblePages();
+	if (hadBeforeMatch)
+		CommitNavigationHistoryIfMoved(beforeMatchEntry, 96);
 }
 
 void CXiaoGongPDFDlg::OnSearchResultSelected(NMHDR* pNMHDR, LRESULT* pResult)
@@ -12691,6 +12951,8 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 		int savedScroll = 0;
 		PageLayoutMode savedLayoutMode = LAYOUT_SINGLE_CONTINUOUS;
 		std::map<int, int> savedRotations;
+		std::vector<ReadingHistoryEntry> savedBackHistory;
+		std::vector<ReadingHistoryEntry> savedForwardHistory;
 		bool savedUnsavedAnnots = false;
 		CString filePath;
 		std::vector<char> password;
@@ -12737,6 +12999,8 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 				st.savedScroll = openDoc->GetScrollPosition();
 				st.savedLayoutMode = openDoc->GetLayoutMode();
 				st.savedRotations = openDoc->GetPageRotations();
+				st.savedBackHistory = openDoc->GetBackHistory();
+				st.savedForwardHistory = openDoc->GetForwardHistory();
 				st.savedUnsavedAnnots = openDoc->HasUnsavedAnnotations();
 				st.filePath = openDoc->GetFilePath();
 				st.password = openDoc->GetPassword();
@@ -12774,6 +13038,8 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 					st.doc->RestoreReadingZoom(st.savedZoomMode, st.savedCustomZoom, st.savedUniformScale);
 					st.doc->SetScrollPosition(st.savedScroll);
 					st.doc->SetLayoutMode(st.savedLayoutMode);
+					st.doc->RestoreNavigationHistory(
+						std::move(st.savedBackHistory), std::move(st.savedForwardHistory));
 
 					if (moved)
 					{
@@ -13265,6 +13531,9 @@ void CXiaoGongPDFDlg::NavigateToSidebarAnnotation(const DocumentAnnotationItem& 
 	FinishInlineTextAnnot(false);
 	ClearActiveCaptureRect();
 
+	ReadingHistoryEntry beforeAnnotEntry;
+	const bool hadBeforeAnnot = CaptureCurrentReadingHistoryEntry(beforeAnnotEntry);
+
 	const int pageNum = item.pageNumber;
 	m_currentPage = pageNum;
 
@@ -13327,6 +13596,8 @@ void CXiaoGongPDFDlg::NavigateToSidebarAnnotation(const DocumentAnnotationItem& 
 	}
 
 	m_thumbnailListWnd.SetCurrentPage(m_currentPage, true);
+	if (hadBeforeAnnot)
+		CommitNavigationHistoryIfMoved(beforeAnnotEntry);
 }
 
 void CXiaoGongPDFDlg::EditSidebarAnnotation(const DocumentAnnotationItem& item)

@@ -68,6 +68,7 @@ void CShortcutsDialog::InitializeShortcutsList()
 	AddShortcut(_T("← / →, PageUp / PageDown"), _T("上一页 / 下一页"));
 	AddShortcut(_T("Home / End"), _T("首页 / 末页"));
 	AddShortcut(_T("Ctrl + G"), _T("快速输入页码跳转"));
+	AddShortcut(_T("Alt + ← / Alt + →, 鼠标侧键"), _T("返回上一阅读位置 / 前进下一阅读位置"));
 	AddShortcut(_T(""), _T(""));
 
 	AddShortcut(_T("鼠标滚轮"), _T("向上滚动页面 / 向下滚动页面"));

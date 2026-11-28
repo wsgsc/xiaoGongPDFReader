@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include <cmath>
 #include <cstring>
 #include <mupdf/pdf.h>
 #include "PDFDocument.h"
@@ -366,6 +367,7 @@ void CPDFDocument::CloseDocument()
 	m_hasUnsavedAnnotations = false;
 	m_pageZoomStates.clear();
 	m_scrollPosition = 0;
+	ClearNavigationHistory();
 	m_searchMatches.clear();
 	m_currentMatchIndex = -1;
 	m_searchKeyword.Empty();
@@ -562,6 +564,97 @@ PageZoomState CPDFDocument::GetPageZoomState(int pageNumber)
 		return it->second;
 	}
 	return PageZoomState();
+}
+
+namespace
+{
+	bool IsNearlySameReadingEntry(const ReadingHistoryEntry& a, const ReadingHistoryEntry& b)
+	{
+		if (a.pageNumber != b.pageNumber)
+			return false;
+		if (a.capturedScale > 0.0f && b.capturedScale > 0.0f &&
+			std::abs(a.capturedScale - b.capturedScale) < 0.001f)
+		{
+			return std::abs(a.rawScrollY - b.rawScrollY) < 32;
+		}
+		return std::abs(a.pageOffsetRatioY - b.pageOffsetRatioY) < 0.04f;
+	}
+}
+
+void CPDFDocument::PushNavigationPoint(const ReadingHistoryEntry& entry)
+{
+	if (entry.pageNumber < 0)
+		return;
+
+	if (!m_backHistory.empty() && IsNearlySameReadingEntry(m_backHistory.back(), entry))
+	{
+		m_backHistory.back() = entry;
+		m_forwardHistory.clear();
+		return;
+	}
+
+	m_backHistory.push_back(entry);
+	if (m_backHistory.size() > MAX_NAVIGATION_HISTORY)
+		m_backHistory.erase(m_backHistory.begin());
+	m_forwardHistory.clear();
+}
+
+bool CPDFDocument::PopBackNavigation(
+	const ReadingHistoryEntry& currentEntry, ReadingHistoryEntry& outTarget)
+{
+	while (!m_backHistory.empty())
+	{
+		ReadingHistoryEntry target = m_backHistory.back();
+		m_backHistory.pop_back();
+		if (IsNearlySameReadingEntry(target, currentEntry) && !m_backHistory.empty())
+			continue;
+
+		if (m_forwardHistory.empty() || !IsNearlySameReadingEntry(m_forwardHistory.back(), currentEntry))
+		{
+			m_forwardHistory.push_back(currentEntry);
+			if (m_forwardHistory.size() > MAX_NAVIGATION_HISTORY)
+				m_forwardHistory.erase(m_forwardHistory.begin());
+		}
+		outTarget = target;
+		return true;
+	}
+	return false;
+}
+
+bool CPDFDocument::PopForwardNavigation(
+	const ReadingHistoryEntry& currentEntry, ReadingHistoryEntry& outTarget)
+{
+	while (!m_forwardHistory.empty())
+	{
+		ReadingHistoryEntry target = m_forwardHistory.back();
+		m_forwardHistory.pop_back();
+		if (IsNearlySameReadingEntry(target, currentEntry) && !m_forwardHistory.empty())
+			continue;
+
+		if (m_backHistory.empty() || !IsNearlySameReadingEntry(m_backHistory.back(), currentEntry))
+		{
+			m_backHistory.push_back(currentEntry);
+			if (m_backHistory.size() > MAX_NAVIGATION_HISTORY)
+				m_backHistory.erase(m_backHistory.begin());
+		}
+		outTarget = target;
+		return true;
+	}
+	return false;
+}
+
+void CPDFDocument::ClearNavigationHistory()
+{
+	m_backHistory.clear();
+	m_forwardHistory.clear();
+}
+
+void CPDFDocument::RestoreNavigationHistory(
+	std::vector<ReadingHistoryEntry> backHistory,
+	std::vector<ReadingHistoryEntry> forwardHistory)
+{
+	m_backHistory = std::move(backHistory);
+	m_forwardHistory = std::move(forwardHistory);
 }
 
 void CPDFDocument::ClearPageCache()

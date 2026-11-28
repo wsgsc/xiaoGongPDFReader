@@ -204,6 +204,7 @@ private:
 	int m_savedFullscreenPage = -1;
 	bool m_isUpdatingSearchEdit = false;
 	bool m_suppressResizeRender = false;
+	bool m_isRestoringNavHistory = false;
 
 	// OnSize 防抖与页面预取定时器
 	static const UINT_PTR TIMER_ID_RESIZE_DEBOUNCE = 1002;
@@ -389,6 +390,7 @@ protected:
 	afx_msg LRESULT OnOpenInitialFile(WPARAM wParam, LPARAM lParam);
 	afx_msg LRESULT OnPDFLoadComplete(WPARAM wParam, LPARAM lParam);
 	afx_msg LRESULT OnPDFLoadCancelled(WPARAM wParam, LPARAM lParam);
+	afx_msg LRESULT OnAppCommandMsg(WPARAM wParam, LPARAM lParam);
 	afx_msg void OnTimer(UINT_PTR nIDEvent);
 
 	// 工具栏相关函数
@@ -696,6 +698,11 @@ protected:
 
 public:
 	void CleanupBitmap();
-	void GoToPage(int pageNumber);
+	void GoToPage(int pageNumber, bool recordHistory = true);
+	bool CaptureCurrentReadingHistoryEntry(ReadingHistoryEntry& outEntry) const;
+	void CommitNavigationHistoryIfMoved(const ReadingHistoryEntry& beforeEntry, int minPixelDelta = 48);
+	bool ApplyReadingHistoryEntry(const ReadingHistoryEntry& entry);
+	bool NavigateReadingHistoryBack();
+	bool NavigateReadingHistoryForward();
 	afx_msg BOOL OnMouseWheel(UINT nFlags, short zDelta, CPoint pt);
 };

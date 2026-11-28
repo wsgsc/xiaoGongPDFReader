@@ -48,6 +48,16 @@ struct PageZoomState {
 	}
 };
 
+struct ReadingHistoryEntry
+{
+	int pageNumber = 0;
+	int rawScrollY = 0;
+	int rawScrollX = 0;
+	float pageOffsetRatioY = 0.0f;
+	float pageOffsetRatioX = 0.0f;
+	float capturedScale = 0.0f;
+};
+
 struct PageCacheKey {
 	int pageNumber;
 	int width;
@@ -161,6 +171,19 @@ public:
 	int GetScrollPosition() const { return m_scrollPosition; }
 	void SetScrollPosition(int pos) { m_scrollPosition = pos; }
 
+	// 阅读跳转位置历史栈（后退 / 前进）
+	void PushNavigationPoint(const ReadingHistoryEntry& entry);
+	bool PopBackNavigation(const ReadingHistoryEntry& currentEntry, ReadingHistoryEntry& outTarget);
+	bool PopForwardNavigation(const ReadingHistoryEntry& currentEntry, ReadingHistoryEntry& outTarget);
+	bool CanNavigateBack() const { return !m_backHistory.empty(); }
+	bool CanNavigateForward() const { return !m_forwardHistory.empty(); }
+	void ClearNavigationHistory();
+	const std::vector<ReadingHistoryEntry>& GetBackHistory() const { return m_backHistory; }
+	const std::vector<ReadingHistoryEntry>& GetForwardHistory() const { return m_forwardHistory; }
+	void RestoreNavigationHistory(
+		std::vector<ReadingHistoryEntry> backHistory,
+		std::vector<ReadingHistoryEntry> forwardHistory);
+
 	std::map<PageCacheKey, PageCacheItem>& GetPageCache() { return m_pageCache; }
 	std::list<PageCacheKey>& GetCacheOrder() { return m_cacheOrder; }
 	void ClearPageCache();
@@ -226,6 +249,9 @@ private:
 	CString m_searchKeyword;
 
 	int m_scrollPosition;
+	static const size_t MAX_NAVIGATION_HISTORY = 64;
+	std::vector<ReadingHistoryEntry> m_backHistory;
+	std::vector<ReadingHistoryEntry> m_forwardHistory;
 
 	FILETIME m_lastWriteTime;
 };
