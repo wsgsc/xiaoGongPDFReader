@@ -130,7 +130,11 @@ UINT PDFSearchThreadProc(LPVOID pParam)
 	if (!pParams)
 		return 1;
 
-	constexpr size_t SEARCH_STORE_LIMIT = 128u * 1024u * 1024u;
+#ifdef _WIN64
+	constexpr size_t SEARCH_STORE_LIMIT = 32u * 1024u * 1024u;
+#else
+	constexpr size_t SEARCH_STORE_LIMIT = 16u * 1024u * 1024u;
+#endif
 	fz_context* ctx = fz_new_context(nullptr, GetMuPDFLocksContext(), SEARCH_STORE_LIMIT);
 	if (!ctx)
 		pParams->failed = true;
@@ -223,6 +227,8 @@ UINT PDFSearchThreadProc(LPVOID pParam)
 				fz_drop_stext_page(ctx, pStext);
 			if (pPage)
 				fz_drop_page(ctx, pPage);
+			if ((i + 1) % 32 == 0)
+				fz_shrink_store(ctx, 25);
 			if (i % 10 == 0 && pParams->notifyWnd)
 			{
 				::PostMessage(pParams->notifyWnd, WM_SEARCH_PROGRESS,

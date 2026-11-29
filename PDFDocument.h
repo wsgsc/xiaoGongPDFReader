@@ -6,6 +6,7 @@
 #include <atomic>
 #include <list>
 #include <map>
+#include <utility>
 #include <vector>
 
 #include "SearchTypes.h"
@@ -24,6 +25,13 @@ enum SidebarTabMode
 	SIDEBAR_TAB_OUTLINE = 0,
 	SIDEBAR_TAB_THUMBNAILS = 1,
 	SIDEBAR_TAB_ANNOTATIONS = 2
+};
+
+enum class PageRenderTheme : unsigned char
+{
+	Normal = 0,
+	SmartNight = 1,
+	DarkSoft = 2
 };
 
 enum class PDFOpenResult { Success, PasswordRequired, InvalidPassword, Failed };
@@ -59,28 +67,33 @@ struct ReadingHistoryEntry
 };
 
 struct PageCacheKey {
-	int pageNumber;
-	int width;
-	int height;
-	int rotation;
+	int pageNumber = 0;
+	int width = 0;
+	int height = 0;
+	int rotation = 0;
+	unsigned char theme = 0;
 
 	bool operator<(const PageCacheKey& other) const noexcept {
 		if (pageNumber != other.pageNumber) return pageNumber < other.pageNumber;
 		if (width != other.width) return width < other.width;
 		if (height != other.height) return height < other.height;
-		return rotation < other.rotation;
+		if (rotation != other.rotation) return rotation < other.rotation;
+		return theme < other.theme;
 	}
 
 	bool operator==(const PageCacheKey& other) const noexcept {
 		return pageNumber == other.pageNumber &&
 			width == other.width &&
 			height == other.height &&
-			rotation == other.rotation;
+			rotation == other.rotation &&
+			theme == other.theme;
 	}
 };
 
 struct PageCacheItem {
-	HBITMAP hBitmap;
+	HBITMAP hBitmap = nullptr;
+	size_t byteSize = 0;
+	std::list<PageCacheKey>::iterator orderIt;
 };
 
 struct PageBounds {
@@ -106,9 +119,25 @@ bool CreateSiblingTempPdfFile(const CString& targetFilePath, LPCTSTR prefix, CSt
 bool ReplaceTargetPdfFile(const CString& tempPath, const CString& targetPath);
 void DeleteTempPdfFile(const CString& tempPath);
 
+// 智能夜间模式与深色柔和滤镜像素处理（保留彩色图表/照片色相，仅在进入缓存时执行一次）
+void ApplySmartNightFilterToBgra(BYTE* pBits, int width, int height, int stride);
+void ApplyDarkSoftFilterToBgra(BYTE* pBits, int width, int height, int stride);
+
 class CPDFDocument
 {
 public:
+#ifdef _WIN64
+	static constexpr size_t DEFAULT_PAGE_CACHE_BUDGET = 128u * 1024u * 1024u;
+	static constexpr int CACHE_LIMIT = 50;
+	static constexpr int THUMBNAIL_CACHE_LIMIT = 100;
+	static constexpr int DISPLAY_LIST_LIMIT = 24;
+#else
+	static constexpr size_t DEFAULT_PAGE_CACHE_BUDGET = 48u * 1024u * 1024u;
+	static constexpr int CACHE_LIMIT = 24;
+	static constexpr int THUMBNAIL_CACHE_LIMIT = 60;
+	static constexpr int DISPLAY_LIST_LIMIT = 12;
+#endif
+
 	CPDFDocument();
 	~CPDFDocument();
 
@@ -136,9 +165,10 @@ public:
 	float GetUniformScale() const { return m_uniformScale; }
 	void SetUniformScale(float scale) { m_uniformScale = scale; }
 
-	int GetPageRotation(int pageNumber);
+	int GetPageRotation(int pageNumber) const;
 	void SetPageRotation(int pageNumber, int rotation);
 	std::map<int, int>& GetPageRotations() { return m_pageRotations; }
+	const std::map<int, int>& GetPageRotations() const { return m_pageRotations; }
 	bool HasNonZeroPageRotations() const;
 
 	PageLayoutMode GetLayoutMode() const { return m_layoutMode; }
@@ -150,7 +180,7 @@ public:
 	bool HasUnsavedAnnotations() const { return m_hasUnsavedAnnotations; }
 	void SetUnsavedAnnotations(bool unsaved) { m_hasUnsavedAnnotations = unsaved; }
 
-	bool CachePageseBounds(const std::atomic<bool>* cancelled = nullptr);
+	bool CachePagesBounds(const std::atomic<bool>* cancelled = nullptr);
 	void InvalidatePagesBoundsCache();
 	bool HasPageBoundsCache() const { return m_pageBoundsCached; }
 	bool GetPageBounds(int pageNumber, float& outWidth, float& outHeight) const;
@@ -159,7 +189,7 @@ public:
 
 	void SaveCurrentPageZoomState();
 	void RestorePageZoomState(int pageNumber);
-	PageZoomState GetPageZoomState(int pageNumber);
+	PageZoomState GetPageZoomState(int pageNumber) const;
 	void ClearPageZoomStates() { m_pageZoomStates.clear(); }
 
 	CPoint GetPanOffset() const { return m_panOffset; }
@@ -170,6 +200,8 @@ public:
 
 	int GetScrollPosition() const { return m_scrollPosition; }
 	void SetScrollPosition(int pos) { m_scrollPosition = pos; }
+	int GetHorizontalScrollPosition() const { return m_scrollPositionH; }
+	void SetHorizontalScrollPosition(int pos) { m_scrollPositionH = pos; }
 
 	// 阅读跳转位置历史栈（后退 / 前进）
 	void PushNavigationPoint(const ReadingHistoryEntry& entry);
@@ -184,28 +216,45 @@ public:
 		std::vector<ReadingHistoryEntry> backHistory,
 		std::vector<ReadingHistoryEntry> forwardHistory);
 
-	std::map<PageCacheKey, PageCacheItem>& GetPageCache() { return m_pageCache; }
-	std::list<PageCacheKey>& GetCacheOrder() { return m_cacheOrder; }
+	// O(1) 页面位图与缩略图 LRU 缓存
+	HBITMAP FindCachedPageBitmap(const PageCacheKey& key);
+	bool HasCachedPageBitmap(const PageCacheKey& key) const;
+	void PutCachedPageBitmap(const PageCacheKey& key, HBITMAP hBitmap, size_t byteSize = 0,
+		size_t maxBytes = DEFAULT_PAGE_CACHE_BUDGET, size_t maxEntries = CACHE_LIMIT);
+	size_t GetPageCacheBytes() const { return m_pageCacheBytes; }
 	void ClearPageCache();
+
 	HBITMAP FindCachedThumbnail(const PageCacheKey& key);
-	void PutCachedThumbnail(const PageCacheKey& key, HBITMAP hBitmap);
+	void PutCachedThumbnail(const PageCacheKey& key, HBITMAP hBitmap, size_t byteSize = 0);
 	void ClearThumbnailCache();
+
 	void InvalidatePageRenderCache(int pageNumber);
 	fz_display_list* GetDisplayList(int pageNumber);
 	void ClearDisplayLists();
+
+	// 多标签页非活动文档缓存回收（保留 m_pageBoundsCache 以支持切回秒级重绘）
+	void TouchActive();
+	ULONGLONG GetLastActiveTick() const { return m_lastActiveTick; }
+	bool HasInactiveEvictableResources() const;
+	void TrimInactiveCaches(bool trimThumbnails = false);
 
 	fz_context* GetContext() const { return m_ctx; }
 	fz_document* GetDocument() const { return m_doc; }
 
 	std::vector<SearchMatch>& GetSearchMatches() { return m_searchMatches; }
-	void SetSearchMatches(const std::vector<SearchMatch>& matches) { m_searchMatches = matches; }
+	const std::vector<SearchMatch>& GetSearchMatches() const { return m_searchMatches; }
+	void SetSearchMatches(std::vector<SearchMatch> matches);
+	const std::vector<std::vector<int>>& GetSearchMatchesByPage() const { return m_searchMatchesByPage; }
+	void RebuildSearchMatchPageIndex();
 	int GetCurrentMatchIndex() const { return m_currentMatchIndex; }
 	void SetCurrentMatchIndex(int index) { m_currentMatchIndex = index; }
 	CString GetSearchKeyword() const { return m_searchKeyword; }
 	void SetSearchKeyword(const CString& keyword) { m_searchKeyword = keyword; }
+	void ClearSearchState();
 
 private:
 	void RecalculateMaxPageWidth();
+	static size_t QueryBitmapBytes(HBITMAP hBitmap);
 
 	fz_context* m_ctx;
 	fz_document* m_doc;
@@ -236,19 +285,24 @@ private:
 
 	std::map<PageCacheKey, PageCacheItem> m_pageCache;
 	std::list<PageCacheKey> m_cacheOrder;
-	static const int CACHE_LIMIT = 50;
+	size_t m_pageCacheBytes;
+
 	std::map<PageCacheKey, PageCacheItem> m_thumbnailCache;
 	std::list<PageCacheKey> m_thumbnailCacheOrder;
-	static const int THUMBNAIL_CACHE_LIMIT = 100;
-	std::map<int, fz_display_list*> m_displayLists;
+	size_t m_thumbnailCacheBytes;
+
+	std::map<int, std::pair<fz_display_list*, std::list<int>::iterator>> m_displayLists;
 	std::list<int> m_displayListOrder;
-	static const int DISPLAY_LIST_LIMIT = 24;
+	bool m_storeDirty;
+	ULONGLONG m_lastActiveTick;
 
 	std::vector<SearchMatch> m_searchMatches;
+	std::vector<std::vector<int>> m_searchMatchesByPage;
 	int m_currentMatchIndex;
 	CString m_searchKeyword;
 
 	int m_scrollPosition;
+	int m_scrollPositionH;
 	static const size_t MAX_NAVIGATION_HISTORY = 64;
 	std::vector<ReadingHistoryEntry> m_backHistory;
 	std::vector<ReadingHistoryEntry> m_forwardHistory;

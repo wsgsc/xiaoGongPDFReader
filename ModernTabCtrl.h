@@ -1,6 +1,7 @@
 #pragma once
 
 #include <afxcmn.h>
+#include "DpiHelper.h"
 
 // 标签页与主窗口交互消息
 constexpr UINT WM_TAB_CLOSE_REQUEST   = WM_APP + 100; // wParam: tabIndex
@@ -8,13 +9,6 @@ constexpr UINT WM_TAB_REORDER_REQUEST = WM_APP + 101; // wParam: fromIndex, lPar
 constexpr UINT WM_TAB_CONTEXT_MENU    = WM_APP + 102; // wParam: tabIndex, lParam: MAKELPARAM(screenX, screenY)
 
 // 现代化Tab Control控件
-// 提供美观的标签页外观，包括：
-// - 圆角边框
-// - 渐变背景
-// - 悬停效果与完整路径提示
-// - 清晰的选中状态、标签左右拖拽排序与空白处拖拽窗口
-// - 可选的关闭按钮、中键关闭与右键菜单
-
 class CModernTabCtrl : public CTabCtrl
 {
 	DECLARE_DYNAMIC(CModernTabCtrl)
@@ -31,6 +25,7 @@ public:
 	void EnableCloseButton(BOOL bEnable = TRUE);  // 启用关闭按钮
 	void SetTabHeight(int height);                // 设置标签页高度
 	void SetColors(COLORREF normal, COLORREF hover, COLORREF selected);  // 设置颜色
+	void OnDpiChanged(UINT dpi);
 	void HideOverflowButtons();
 	int CalculateTabWidth(int availableWidth, int tabCount) const;
 	int HitTestTabScreen(CPoint screenPoint);
@@ -57,6 +52,10 @@ protected:
 	afx_msg LRESULT OnSetCurSelMsg(WPARAM wParam, LPARAM lParam);
 
 private:
+	int scalePx(int px) const { return DpiScale(px, m_dpi); }
+	void releaseFonts();
+	void rebuildFonts();
+
 	// 绘制相关
 	void DrawTab(CDC* pDC, int index, CRect rect, BOOL isSelected, BOOL isHovered);
 	void DrawCloseButton(CDC* pDC, CRect rect, BOOL isHovered);
@@ -74,6 +73,7 @@ private:
 	void UpdateHoverToolTip();
 
 	// 状态跟踪
+	UINT m_dpi;
 	int m_hoverIndex;          // 当前悬停的标签页索引
 	int m_closeHoverIndex;     // 当前悬停的关闭按钮索引
 	BOOL m_bCloseButtonEnabled; // 是否启用关闭按钮

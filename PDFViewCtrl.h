@@ -3,10 +3,23 @@
 #include <afxwin.h>
 #include <gdiplus.h>
 #include <vector>
+#include "DpiHelper.h"
 
 class CXiaoGongPDFDlg;
 
-enum ReadingMode { READING_NORMAL, READING_NIGHT, READING_EYE };
+enum ReadingMode
+{
+	READING_NORMAL = 0,
+	READING_NIGHT = 1,
+	READING_EYE = 2,
+	READING_DARK_SOFT = 3
+};
+
+inline bool IsDarkReadingMode(ReadingMode mode)
+{
+	return mode == READING_NIGHT || mode == READING_DARK_SOFT;
+}
+
 constexpr COLORREF PDF_VIEW_BACKGROUND = RGB(232, 239, 253);
 constexpr COLORREF DARK_VIEW_BACKGROUND = RGB(30, 33, 36);
 
@@ -18,6 +31,7 @@ public:
 		: m_pParentDlg(nullptr)
 		, m_hDisplayBitmap(nullptr)
 		, m_readingMode(READING_NORMAL)
+		, m_dpi(XGP_BASE_DPI)
 		, m_pWelcomeBitmap(nullptr)
 		, m_pWelcomeStream(nullptr)
 		, m_welcomeHoverTarget(WELCOME_HIT_NONE)
@@ -37,6 +51,7 @@ public:
 		if (GetSafeHwnd())
 			Invalidate(FALSE);
 	}
+	void OnDpiChanged(UINT dpi);
 	void SetDisplayBitmap(HBITMAP hBitmap);
 	bool IsHoveringWelcomeAction() const { return m_welcomeHoverTarget != WELCOME_HIT_NONE; }
 
@@ -53,6 +68,7 @@ protected:
 	CXiaoGongPDFDlg* m_pParentDlg;
 	HBITMAP m_hDisplayBitmap;
 	ReadingMode m_readingMode;
+	UINT m_dpi;
 	Gdiplus::Bitmap* m_pWelcomeBitmap;
 	IStream* m_pWelcomeStream;
 	CRect m_openBtnRect;
@@ -73,6 +89,7 @@ protected:
 	CFont m_welcomeBadgeFont;
 
 	bool isWelcomePageActive() const;
+	void releaseWelcomeFonts();
 	void ensureWelcomeFonts();
 	void hitTestWelcomePage(CPoint point, WelcomeHitTarget& outTarget, int& outIndex) const;
 	void DrawWelcomeImage(CDC& dc, const CRect& clientRect);

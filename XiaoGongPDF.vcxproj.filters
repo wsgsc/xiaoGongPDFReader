@@ -15,6 +15,21 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="AreaCaptureController.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="DpiHelper.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="InlineAnnotController.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="PDFLayoutEngine.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="ReadingSessionStore.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="XiaoGongPDF.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -83,6 +98,18 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="AreaCaptureController.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="InlineAnnotController.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="PDFLayoutEngine.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="ReadingSessionStore.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="XiaoGongPDF.cpp">
       <Filter>源文件</Filter>
     </ClCompile>

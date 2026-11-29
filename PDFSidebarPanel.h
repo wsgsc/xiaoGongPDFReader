@@ -7,6 +7,7 @@
 #include <gdiplus.h>
 #include <functional>
 #include <vector>
+#include "DpiHelper.h"
 #include "PDFDocument.h"
 #include "PDFAnnotationHelper.h"
 
@@ -20,6 +21,8 @@ public:
 	virtual ~CPDFSidebarHeaderWnd() override;
 
 	bool CreatePanel(CWnd* pParent, UINT nID);
+	int GetHeaderHeight() const { return DpiScale(HEADER_HEIGHT, m_dpi); }
+	void OnDpiChanged(UINT dpi);
 	void SetActiveTab(SidebarTabMode tab);
 	SidebarTabMode GetActiveTab() const { return m_activeTab; }
 	void SetAnnotationCount(int count);
@@ -41,8 +44,10 @@ protected:
 private:
 	int hitTestTab(CPoint point) const;
 	CRect getSegmentRect(int index, const CRect& clientRect) const;
+	void releaseFonts();
 	void ensureFonts();
 
+	UINT m_dpi;
 	SidebarTabMode m_activeTab;
 	int m_hoverTab;
 	int m_pressedTab;
@@ -65,6 +70,7 @@ public:
 	virtual ~CPDFThumbnailListWnd() override;
 
 	bool CreatePanel(CWnd* pParent, UINT nID);
+	void OnDpiChanged(UINT dpi);
 	void SetDocumentPageCount(int totalPages, int currentPage);
 	void SetCurrentPage(int currentPage, bool ensureVisible = true);
 	void EnsurePageVisible(int pageIndex);
@@ -106,6 +112,13 @@ private:
 	static const int SCROLLBAR_WIDTH = 10;
 	static const int TOP_PADDING = 8;
 
+	int scalePx(int px) const { return DpiScale(px, m_dpi); }
+	int maxThumbW() const { return scalePx(MAX_THUMB_WIDTH); }
+	int maxThumbH() const { return scalePx(MAX_THUMB_HEIGHT); }
+	int itemStrideY() const { return scalePx(ITEM_STRIDE_Y); }
+	int scrollbarW() const { return scalePx(SCROLLBAR_WIDTH); }
+	int topPad() const { return scalePx(TOP_PADDING); }
+
 	int totalContentHeight() const;
 	int maxScrollY(int viewHeight) const;
 	void clampScroll();
@@ -114,8 +127,10 @@ private:
 	CRect getItemCardRect(int pageIndex, const CRect& clientRect) const;
 	int hitTestPageItem(CPoint point, const CRect& clientRect) const;
 	void getVisiblePageRange(const CRect& clientRect, int& outFirst, int& outLast) const;
+	void releaseFonts();
 	void ensureFonts();
 
+	UINT m_dpi;
 	int m_totalPages;
 	int m_currentPage;
 	int m_hoverPage;
@@ -129,7 +144,7 @@ private:
 	CFont m_activeLabelFont;
 };
 
-// 全文档批注汇总列表控件（点击跳转对应批注、双击编辑、快捷删除與右键菜单）
+// 全文档批注汇总列表控件（点击跳转对应批注、双击编辑、快捷删除与右键菜单）
 class CPDFAnnotationListWnd : public CWnd
 {
 public:
@@ -137,6 +152,7 @@ public:
 	virtual ~CPDFAnnotationListWnd() override;
 
 	bool CreatePanel(CWnd* pParent, UINT nID);
+	void OnDpiChanged(UINT dpi);
 	void SetAnnotations(std::vector<DocumentAnnotationItem> items);
 	int GetAnnotationCount() const { return static_cast<int>(m_items.size()); }
 	void ClearAnnotations();
@@ -167,6 +183,11 @@ private:
 	static const int SCROLLBAR_WIDTH = 10;
 	static const int TOP_PADDING = 8;
 
+	int scalePx(int px) const { return DpiScale(px, m_dpi); }
+	int itemStrideY() const { return scalePx(ITEM_STRIDE_Y); }
+	int scrollbarW() const { return scalePx(SCROLLBAR_WIDTH); }
+	int topPad() const { return scalePx(TOP_PADDING); }
+
 	int totalContentHeight() const;
 	int maxScrollY(int viewHeight) const;
 	void clampScroll();
@@ -176,8 +197,10 @@ private:
 	CRect getDeleteButtonRect(const CRect& cardRect) const;
 	int hitTestItem(CPoint point, const CRect& clientRect, bool& outOnDeleteBtn) const;
 	CString buildItemDisplayText(const DocumentAnnotationItem& item) const;
+	void releaseFonts();
 	void ensureFonts();
 
+	UINT m_dpi;
 	std::vector<DocumentAnnotationItem> m_items;
 	int m_selectedIndex;
 	int m_hoverIndex;

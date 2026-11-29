@@ -6,26 +6,30 @@
 #include <afxext.h>
 #include <afxmt.h>
 #include <atomic>
-#include <list>
 #include <map>
 #include <vector>
 #include <mupdf/fitz.h>
 
+#include "AreaCaptureController.h"
 #include "CustomButton.h"
+#include "DpiHelper.h"
 #include "FileWatcher.h"
+#include "InlineAnnotController.h"
 #include "ModernTabCtrl.h"
 #include "PDFAnnotationHelper.h"
 #include "PDFDocument.h"
 #include "PDFImageExport.h"
+#include "PDFLayoutEngine.h"
 #include "PDFPropertiesDialog.h"
 #include "PDFScrollBar.h"
 #include "PDFSearch.h"
 #include "PDFSidebarPanel.h"
 #include "PDFViewCtrl.h"
+#include "ReadingSessionStore.h"
 #include "SearchTypes.h"
 #include "ShortcutsDialog.h"
 
-// 应用程序最小尺寸常量
+// 应用程序最小尺寸常量（96 DPI 逻辑像素基准）
 #define APP_MINWIDTH 600
 #define APP_MINHEIGHT 600
 
@@ -62,6 +66,9 @@ public:
 	afx_msg void OnMenuAnnotStrikeout();
 	afx_msg void OnMenuAnnotTextNote();
 
+	bool HasActiveOpenDocument() const;
+	const std::vector<CString>& GetRecentFiles() const { return m_sessionStore.GetRecentFiles(); }
+
 	// 初始文件路径（从命令行参数传入）
 	CString m_initialFilePath;
 	std::vector<CString> m_initialFilePaths;
@@ -75,6 +82,30 @@ protected:
 	virtual BOOL PreTranslateMessage(MSG* pMsg);
 
 private:
+	// Per-Monitor DPI V2 缩放辅助
+	UINT m_dpi = XGP_BASE_DPI;
+	int DpiScalePx(int px) const { return ::DpiScale(px, m_dpi); }
+	int TitleBarHeight() const { return DpiScalePx(46); }
+	int TitleIconAreaWidth() const { return DpiScalePx(56); }
+	int TitleIconSize() const { return DpiScalePx(38); }
+	int WinCtrlBtnWidth() const { return DpiScalePx(46); }
+	int ToolbarHeight() const { return DpiScalePx(52); }
+	int ToolbarBtnHeight() const { return DpiScalePx(34); }
+	int StatusBarHeight() const { return DpiScalePx(25); }
+	int ZoomStatusWidth() const { return DpiScalePx(86); }
+	int ScrollBarThickness() const { return DpiScalePx(16); }
+	int SidebarBaseWidth() const { return DpiScalePx(LIST_WIDTH); }
+	int MinWindowWidth() const { return DpiScalePx(APP_MINWIDTH); }
+	int MinWindowHeight() const { return DpiScalePx(APP_MINHEIGHT); }
+	void RebuildDpiResources();
+
+	// 拆分的独立子模块（布局排版、超链接命中、区域截图、内联批注、阅读会话持久化）
+	CPDFLayoutEngine m_layoutEngine;
+	CPDFLinkHitTester m_linkHitTester;
+	CAreaCaptureController m_areaCapture;
+	CInlineAnnotController m_inlineAnnotCtrl;
+	CReadingSessionStore m_sessionStore;
+
 	CModernTabCtrl m_tabCtrl;
 	CPDFSidebarHeaderWnd m_sidebarHeader;
 	CTreeCtrl m_outlineTree;
@@ -129,15 +160,9 @@ private:
 	CCustomButton m_btnNextMatch;
 	bool m_searchToolsVisible = false;
 	CFont m_buttonFont;
+	CFont m_selectionBarFont;
 
-	// 当前活动文档的非拥有引用（实际生命周期由 CPDFDocument 管理）
-	fz_context* m_ctx;
-	fz_document* m_doc;
-	int m_currentPage;
-	float m_zoom;
-	int m_totalPages;
-
-	// 多文档管理
+	// 多文档管理（CPDFDocument 为页面/缩放/旋转/滚动/搜索状态的唯一数据源）
 	std::vector<CPDFDocument*> m_documents;
 	int m_activeDocIndex;
 	std::vector<CString> m_sessionRestorePaths;
@@ -171,13 +196,7 @@ private:
 	std::vector<PDFLoadParams*> m_pendingLoads;
 	bool m_closePending;
 
-	// 缩放相关
-	ZoomMode m_zoomMode;
 	ZoomMode m_nextFitMode = ZOOM_FIT_PAGE;
-	float m_customZoom;
-
-	// 最近文件列表
-	std::vector<CString> m_recentFiles;
 
 	// 侧栏与界面画刷
 	static const int LIST_WIDTH = 250;
@@ -206,12 +225,15 @@ private:
 	bool m_suppressResizeRender = false;
 	bool m_isRestoringNavHistory = false;
 
-	// OnSize 防抖与页面预取定时器
+	// OnSize 防抖、页面预取、光标闪烁与后台非活动标签页内存回收定时器
 	static const UINT_PTR TIMER_ID_RESIZE_DEBOUNCE = 1002;
 	static const UINT_PTR TIMER_ID_PAGE_PREFETCH = 1003;
 	static const UINT_PTR TIMER_ID_ANNOT_CARET = 1004;
+	static const UINT_PTR TIMER_ID_INACTIVE_CACHE_TRIM = 1005;
 	static const UINT RESIZE_DEBOUNCE_MS = 60;
 	static const UINT RESIZE_THROTTLE_MS = 33;
+	static const UINT INACTIVE_CHECK_INTERVAL_MS = 30000;
+	static const ULONGLONG INACTIVE_DOC_IDLE_MS = 90000ULL;
 	int m_pendingResizeCx;
 	int m_pendingResizeCy;
 	ULONGLONG m_lastResizeRenderTick;
@@ -223,30 +245,7 @@ private:
 
 	CShortcutsDialog m_shortcutsDialog;
 
-	// 旋转相关
-	std::map<int, int> m_pageRotations;
-
-	// 拖拽平移与窗口拖动相关
-	enum class PdfLinkKind
-	{
-		None = 0,
-		Internal,
-		External
-	};
-	struct PdfLinkHit
-	{
-		PdfLinkKind kind = PdfLinkKind::None;
-		int targetPage = -1;
-		float targetX = -1.0f;
-		float targetY = -1.0f;
-		CString externalUri;
-	};
-	struct CachedPageLinkItem
-	{
-		fz_rect rect = { 0.0f, 0.0f, 0.0f, 0.0f };
-		PdfLinkHit hit;
-	};
-
+	// 拖拽平移、链接点击与窗口拖动相关
 	bool m_isDragging;
 	bool m_isWindowDragging;
 	CPoint m_windowDragStartScreen;
@@ -255,35 +254,13 @@ private:
 	CPoint m_linkPressPoint;
 	PdfLinkHit m_pendingLinkHit;
 	fz_document* m_pendingLinkDocument;
-	int m_cachedLinksPage = -1;
-	fz_document* m_cachedLinksDoc = nullptr;
-	std::vector<CachedPageLinkItem> m_cachedPageLinks;
 	bool m_hasHoverLinkStatus = false;
 	CString m_lastHoverLinkPreview;
 	CPoint m_panOffset;
 	HCURSOR m_hHandCursor;
 	HCURSOR m_hHandCursorGrab;
-	bool m_canDrag;
 	bool m_spaceKeyDown = false;
 	bool m_tempHandDrag = false;
-
-	// 框选区域高清截图相关
-	enum CaptureBarAction
-	{
-		CAPTURE_ACT_NONE = -1,
-		CAPTURE_ACT_COPY = 0,
-		CAPTURE_ACT_SAVE = 1,
-		CAPTURE_ACT_CANCEL = 2
-	};
-	bool m_isAreaCaptureMode = false;
-	bool m_isDraggingCaptureRect = false;
-	bool m_hasCaptureRect = false;
-	CPoint m_captureStartView{ 0, 0 };
-	CPoint m_captureEndView{ 0, 0 };
-	CRect m_captureActionRects[3];
-	int m_hoverCaptureAction = CAPTURE_ACT_NONE;
-	int m_pressedCaptureAction = CAPTURE_ACT_NONE;
-	CFont m_captureBarFont;
 
 	// 文本选择相关
 	enum SelectionBarAction
@@ -301,32 +278,16 @@ private:
 	CPoint m_selEndView;
 	int m_selPageNumber;
 	fz_stext_page* m_selectionTextPage;
+	fz_context* m_selectionTextCtx;
 	std::vector<fz_quad> m_selectionQuads;
 	CString m_selectedText;
 	CRect m_selectionActionRects[SEL_BAR_COUNT];
 	int m_hoverSelectionAction = SEL_BAR_NONE;
 	int m_pressedSelectionAction = SEL_BAR_NONE;
 
-	// 连续滚动与单双页并排布局相关
-	PageLayoutMode m_layoutMode = LAYOUT_SINGLE_CONTINUOUS;
-	static const int SPREAD_GAP = 14;
-	int m_scrollPosition;
-	int m_scrollPositionH;
-	int m_totalScrollHeight;
-	int m_totalScrollWidth;
-	float m_uniformScale;
-	static const int PAGE_SPACING = 10;
-	std::vector<int> m_pageYPositions;
-	std::vector<int> m_pageHeights;
-	std::vector<int> m_pageRowTops;
-	std::vector<int> m_pageRowHeights;
 	HBITMAP m_hContinuousViewBitmap;
 
-	// 搜索相关成员变量
-	std::vector<SearchMatch> m_searchMatches;
-	std::vector<std::vector<int>> m_searchMatchesByPage;
-	int m_currentMatchIndex;
-	CString m_searchKeyword;
+	// 后台搜索线程任务管理
 	bool m_searchCaseSensitive;
 	PDFSearchParams* m_pSearchParams;
 	std::vector<PDFSearchParams*> m_retiredSearches;
@@ -380,10 +341,11 @@ protected:
 	void StartWindowDrag();
 	afx_msg void OnGetMinMaxInfo(MINMAXINFO* lpMMI);
 	afx_msg BOOL OnEraseBkgnd(CDC* pDC);
+	afx_msg LRESULT OnDpiChanged(WPARAM wParam, LPARAM lParam);
 	DECLARE_MESSAGE_MAP()
 
 	void UpdateOutlineTree();
-	void AppendOutlineItems(const fz_outline* pOutline, HTREEITEM parent);
+	void AppendOutlineItems(CPDFDocument* pDoc, const fz_outline* pOutline, HTREEITEM parent);
 	afx_msg void OnOutlineSelectionChanged(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnSize(UINT nType, int cx, int cy);
 	afx_msg void OnWindowPosChanged(WINDOWPOS* lpwndpos);
@@ -393,16 +355,20 @@ protected:
 	afx_msg LRESULT OnAppCommandMsg(WPARAM wParam, LPARAM lParam);
 	afx_msg void OnTimer(UINT_PTR nIDEvent);
 
-	// 工具栏相关函数
+	// 工具栏与主题相关函数
 	void InitializeToolbar();
 	void layoutToolbar(int cx);
 	void ApplyReadingMode(ReadingMode mode);
+	PageRenderTheme CurrentPageRenderTheme() const;
 	void UpdateOutlineButtonColors();
 	void UpdateSnapshotButtonColors();
 	void UpdatePageLayoutButton();
 	void UpdateAnnotateButtonColors();
 	void UpdateDocumentDirtyTitle();
-	COLORREF ViewBgColor() const { return m_readingMode == READING_NIGHT ? DARK_VIEW_BACKGROUND : PDF_VIEW_BACKGROUND; }
+	COLORREF ViewBgColor() const
+	{
+		return IsDarkReadingMode(m_readingMode) ? DARK_VIEW_BACKGROUND : PDF_VIEW_BACKGROUND;
+	}
 	afx_msg void OnReadingMode(UINT nID);
 	void UpdatePageControls();
 	void UpdateStatusBar();
@@ -422,7 +388,7 @@ protected:
 	afx_msg void OnBtnRotateLeft();
 	afx_msg void OnBtnRotateRight();
 	void RotatePage(int degrees);
-	int GetPageRotation(int pageNumber);
+	int GetPageRotation(int pageNumber) const;
 
 	// 编辑与目录侧栏相关函数
 	afx_msg void OnBtnEdit();
@@ -432,7 +398,7 @@ protected:
 	// 缩放状态管理函数
 	void SaveCurrentPageZoomState();
 	void RestorePageZoomState(int pageNumber);
-	::PageZoomState GetPageZoomState(int pageNumber);
+	::PageZoomState GetPageZoomState(int pageNumber) const;
 
 	// 全屏相关
 	void EnterFullscreen();
@@ -446,10 +412,9 @@ protected:
 	void UIRelease();
 	void ResourceRelease();
 
-	void SaveDialogStateToDocument(CPDFDocument* pDoc);
-	void LoadDialogStateFromDocument(CPDFDocument* pDoc);
-	CString ReadingStateKey(const CString& filePath) const;
-	void SaveReadingPosition(CPDFDocument* pDoc);
+	void BindActiveDocumentToUI();
+	void TrimIdleInactiveDocuments();
+	void SaveReadingPosition(const CPDFDocument* pDoc);
 	void RestoreReadingPosition(CPDFDocument* pDoc);
 	void SaveOpenTabs();
 	void RestoreOpenTabs();
@@ -505,6 +470,7 @@ protected:
 	void UpdateTabControl();
 	void RefreshDocumentLayout();
 	CPDFDocument* GetActiveDocument();
+	const CPDFDocument* GetActiveDocument() const;
 	afx_msg void OnTabSelChange(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg LRESULT OnTabCloseButton(WPARAM wParam, LPARAM lParam);
 	afx_msg LRESULT OnTabReorder(WPARAM wParam, LPARAM lParam);
@@ -536,7 +502,7 @@ protected:
 	int GetVisibleHorizontalContentWidth(int viewHeight) const;
 	void ScrollToVerticalPosition(int position);
 	void ScrollToHorizontalPosition(int position);
-	int GetPageAtPosition(int yPos);
+	int GetPageAtPosition(int yPos) const;
 	void GetLayoutRowPages(int pageNumber, int& outLeftPage, int& outRightPage) const;
 	bool IsSameLayoutRow(int pageA, int pageB) const;
 	int GetPrevSpreadPage(int pageNumber) const;
@@ -552,10 +518,7 @@ protected:
 	void GoToPrevMatch();
 	void ClearSearchResults(bool keepPanel = false);
 	void UpdateSelectionHighlight(CDC* pDC, int pageNumber);
-	void RebuildSearchMatchPageIndex();
 	bool TryGetPageBaseBounds(int pageNumber, fz_rect& outBounds) const;
-	CRect TransformQuadToBitmapRect(const fz_quad& quad, const fz_rect& bounds,
-		int rotation, float scale) const;
 	afx_msg void OnBtnFind();
 	void ShowSearchTools();
 	afx_msg void OnCloseSearchPopup();
@@ -568,7 +531,6 @@ protected:
 	void CopySelectionToClipboard();
 	bool ScreenPointToPdfCoords(CPoint viewPt, int pageNumber, float& pdfX, float& pdfY);
 	void InvalidateLinkCache();
-	void EnsurePageLinksCached(int pageNumber);
 	bool HitTestLink(CPoint viewPt, PdfLinkHit& outHit);
 	void UpdateHoverLinkFeedback(CPoint viewPt);
 	void ClearHoverLinkFeedback();
@@ -577,12 +539,8 @@ protected:
 	void StartAreaCaptureMode();
 	void CancelAreaCaptureMode(bool restoreStatusBar = true);
 	void ClearActiveCaptureRect();
-	bool IsAreaCaptureOverlayVisible() const { return m_isAreaCaptureMode && (m_isDraggingCaptureRect || m_hasCaptureRect); }
-	CRect GetNormalizedCaptureViewRect() const;
-	bool ComputeCapturePixelSizePreview(const CRect& viewSelRect, CSize& outPixelSize, int& outDpi) const;
+	bool IsAreaCaptureOverlayVisible() const { return m_areaCapture.IsOverlayVisible(); }
 	void DrawAreaCaptureOverlay(CDC* pDC, const CRect& clientRect);
-	int HitTestCaptureActionBar(CPoint viewPt) const;
-	bool RenderCapturedRegionBuffer(const CRect& viewSelRect, ExportBitmapBuffer& outBuffer, int& outDpi);
 	void CopyCapturedRegionToClipboard();
 	void SaveCapturedRegionAsPng();
 	void CopyCurrentPageAsImage();
@@ -594,84 +552,20 @@ protected:
 	void InvalidateSelection();
 	bool IsSelectionActionBarVisible() const
 	{
-		return m_hasSelection && !m_isSelecting && !m_isAreaCaptureMode &&
+		return m_hasSelection && !m_isSelecting && !m_areaCapture.IsActive() &&
 			!m_selectionQuads.empty();
 	}
 	void DrawSelectionActionBar(CDC* pDC, const CRect& clientRect);
 	int HitTestSelectionActionBar(CPoint viewPt) const;
 
 	// 批注与原文件保存辅助函数
-	enum InlineAnnotBarAction
-	{
-		INLINE_ANNOT_BTN_NONE = -1,
-		INLINE_ANNOT_BTN_COLOR = 0,
-		INLINE_ANNOT_BTN_FONT_INC = 1,
-		INLINE_ANNOT_BTN_FONT_DEC = 2,
-		INLINE_ANNOT_BTN_CHAR_SPACE_INC = 3,
-		INLINE_ANNOT_BTN_CHAR_SPACE_DEC = 4,
-		INLINE_ANNOT_BTN_DELETE = 5,
-		INLINE_ANNOT_BTN_EXIT = 6,
-		INLINE_ANNOT_BTN_COUNT = 7
-	};
-	static const int INLINE_ANNOT_SWATCH_COUNT = 8;
-
-	struct InlineTextAnnotState
-	{
-		bool active = false;
-		int pageNumber = -1;
-		int existingAnnotIndex = -1;
-		float localXPt = 72.0f;
-		float localYPt = 72.0f;
-		float widthPt = 135.0f;
-		bool userResizedWidth = false;
-		COLORREF color = RGB(0, 114, 206);
-		float fontSizePt = 12.0f;
-		float charSpacingPt = 0.0f;
-		bool colorPopupOpen = false;
-		bool draggingMove = false;
-		bool draggingResizeW = false;
-		bool selectingText = false;
-		int selectAnchorChar = 0;
-		CPoint dragStartView{ 0, 0 };
-		float dragStartLocalXPt = 0.0f;
-		float dragStartLocalYPt = 0.0f;
-		float dragStartWidthPt = 0.0f;
-		bool justCreatedFromMenu = false;
-		bool caretVisible = true;
-		CRect boxViewRect{ 0, 0, 0, 0 };
-		CRect moveHandleViewRect{ 0, 0, 0, 0 };
-		CRect resizeHandleViewRect{ 0, 0, 0, 0 };
-		CRect toolbarViewRect{ 0, 0, 0, 0 };
-		CRect toolbarBtnRects[INLINE_ANNOT_BTN_COUNT];
-		CRect colorPopupViewRect{ 0, 0, 0, 0 };
-		CRect colorSwatchRects[INLINE_ANNOT_SWATCH_COUNT];
-		int hoverToolbarBtn = INLINE_ANNOT_BTN_NONE;
-		int pressedToolbarBtn = INLINE_ANNOT_BTN_NONE;
-		int hoverColorSwatch = -1;
-		int pressedColorSwatch = -1;
-		bool hoverMoveHandle = false;
-		bool hoverResizeHandle = false;
-		bool hoverBorderMove = false;
-	};
-
-	COLORREF m_defaultAnnotTextColor = RGB(0, 114, 206);
-	float m_defaultAnnotFontSizePt = 12.0f;
-	float m_defaultAnnotCharSpacingPt = 0.0f;
-	CInlineAnnotEdit m_inlineAnnotEdit;
-	InlineTextAnnotState m_inlineAnnot;
-
-	bool IsInlineTextAnnotVisible() const { return m_inlineAnnot.active && m_doc != nullptr; }
+	bool IsInlineTextAnnotVisible() const { return m_inlineAnnotCtrl.IsVisible(GetActiveDocument()); }
 	void DrawInlineTextAnnotOverlay(CDC* pDC, const CRect& clientRect);
 	void StartInlineTextAnnotAt(int pageNumber, float fitzX, float fitzY,
 		const CString& initialText = CString(), bool fromToolbarMenu = false);
 	void StartInlineTextAnnotFromExisting(int pageNumber, const PageAnnotHitInfo& hitInfo);
 	void FinishInlineTextAnnot(bool discard = false);
 	void DeleteActiveInlineTextAnnot();
-	bool HitTestInlineAnnotMoveBorder(CPoint viewPt) const;
-	int HitTestInlineAnnotToolbar(CPoint viewPt) const;
-	int HitTestInlineAnnotColorSwatch(CPoint viewPt) const;
-	int HitTestInlineAnnotCharIndex(CPoint viewPt);
-	bool HandleInlineAnnotKeyNav(UINT vk, bool shift);
 	afx_msg void OnEnChangeInlineAnnotEdit();
 
 	void ApplySelectionMarkupAnnotation(enum pdf_annot_type annotType, COLORREF color, LPCTSTR actionName);

@@ -26,12 +26,9 @@
 
 namespace
 {
-	constexpr int TITLE_BAR_HEIGHT = 46; 
-	constexpr int TITLE_ICON_AREA_WIDTH = 56;
-	constexpr int TITLE_ICON_SIZE = 38;
-
-	HICON loadTitleIcon()
+	HICON loadTitleIcon(int iconSize)
 	{
+		iconSize = max(16, iconSize);
 		HINSTANCE hInstance = AfxGetInstanceHandle();
 		HRSRC hResource = ::FindResource(hInstance, MAKEINTRESOURCE(IDR_WELCOME_PNG), RT_RCDATA);
 		if (!hResource)
@@ -65,11 +62,11 @@ namespace
 					srcH = 588;
 				}
 
-				const double scale = min(static_cast<double>(TITLE_ICON_SIZE) / srcW,
-					static_cast<double>(TITLE_ICON_SIZE) / srcH);
+				const double scale = min(static_cast<double>(iconSize) / srcW,
+					static_cast<double>(iconSize) / srcH);
 				const int width = max(1, static_cast<int>(srcW * scale + 0.5));
 				const int height = max(1, static_cast<int>(srcH * scale + 0.5));
-				Gdiplus::Bitmap iconBitmap(TITLE_ICON_SIZE, TITLE_ICON_SIZE, PixelFormat32bppARGB);
+				Gdiplus::Bitmap iconBitmap(iconSize, iconSize, PixelFormat32bppARGB);
 				if (iconBitmap.GetLastStatus() == Gdiplus::Ok)
 				{
 					Gdiplus::Status drawStatus;
@@ -80,8 +77,8 @@ namespace
 						graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
 						graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
 						Gdiplus::Rect destRect(
-							(TITLE_ICON_SIZE - width) / 2,
-							(TITLE_ICON_SIZE - height) / 2,
+							(iconSize - width) / 2,
+							(iconSize - height) / 2,
 							width, height);
 						drawStatus = graphics.DrawImage(&bitmap, destRect,
 							srcX, srcY, srcW, srcH, Gdiplus::UnitPixel);
@@ -110,7 +107,7 @@ namespace
 			const int length = m_password.GetLength();
 			if (length > 0)
 			{
-				SecureZeroMemory(m_password.GetBuffer(), length * sizeof(TCHAR));
+				SecureZeroMemory(m_password.GetBuffer(), static_cast<size_t>(length) * sizeof(TCHAR));
 				m_password.ReleaseBuffer(0);
 			}
 		}
@@ -124,7 +121,8 @@ namespace
 			SetDlgItemText(IDC_PASSWORD_FILE, m_fileName);
 			if (m_invalidPassword)
 				SetDlgItemText(IDC_PASSWORD_PROMPT, _T("密码错误，请重新输入"));
-			GetDlgItem(IDC_EDIT_PASSWORD)->SetFocus();
+			if (CWnd* pPwdEdit = GetDlgItem(IDC_EDIT_PASSWORD))
+				pPwdEdit->SetFocus();
 			return FALSE;
 		}
 
@@ -140,177 +138,19 @@ namespace
 		bool m_invalidPassword;
 	};
 
-	constexpr size_t PAGE_CACHE_BUDGET = 128u * 1024u * 1024u;
-	constexpr int FIT_WIDTH_SIDE_PADDING = 12;
-	constexpr float FIT_WIDTH_FACTOR = 0.99f;
-
-	float FitWidthScale(int viewWidth, float pageWidth)
-	{
-		return pageWidth > 0.0f ?
-			max(1, viewWidth - 2 * FIT_WIDTH_SIDE_PADDING) / pageWidth * FIT_WIDTH_FACTOR : 1.0f;
-	}
-
 	CString FullPathForComparison(const CString& path)
 	{
 		return NormalizeFullFilePath(path);
 	}
 
-	struct MonitorEnumContext
+	void ApplyThemeFilterToBitmapBits(PageRenderTheme theme, BYTE* pBits, int width, int height, int stride)
 	{
-		CRect targetRect;
-		CRect bestWorkRect{ 0, 0, 0, 0 };
-		long long bestOverlapArea = 0;
-		bool hasMonitor = false;
-	};
-
-	BOOL CALLBACK FindBestMonitorEnumProc(HMONITOR hMonitor, HDC, LPRECT, LPARAM dwData)
-	{
-		MonitorEnumContext* pCtx = reinterpret_cast<MonitorEnumContext*>(dwData);
-		MONITORINFO mi = { sizeof(MONITORINFO) };
-		if (!::GetMonitorInfo(hMonitor, &mi))
-			return TRUE;
-
-		CRect workRect(mi.rcWork);
-		CRect inter;
-		long long area = 0;
-		if (inter.IntersectRect(&pCtx->targetRect, &workRect))
-		{
-			area = static_cast<long long>(inter.Width()) * static_cast<long long>(inter.Height());
-		}
-
-		if (!pCtx->hasMonitor || area > pCtx->bestOverlapArea)
-		{
-			pCtx->hasMonitor = true;
-			pCtx->bestOverlapArea = area;
-			pCtx->bestWorkRect = workRect;
-		}
-		return TRUE;
-	}
-
-	CRect ClampWindowRectToConnectedMonitors(const CRect& savedRect)
-	{
-		int width = max(APP_MINWIDTH, savedRect.Width());
-		int height = max(APP_MINHEIGHT, savedRect.Height());
-
-		MonitorEnumContext enumCtx;
-		enumCtx.targetRect = savedRect;
-		::EnumDisplayMonitors(nullptr, nullptr, FindBestMonitorEnumProc,
-			reinterpret_cast<LPARAM>(&enumCtx));
-
-		CRect primaryWork(0, 0, ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN));
-		::SystemParametersInfo(SPI_GETWORKAREA, 0, &primaryWork, 0);
-		HMONITOR hPrimary = ::MonitorFromPoint(CPoint(0, 0), MONITOR_DEFAULTTOPRIMARY);
-		MONITORINFO primaryInfo = { sizeof(MONITORINFO) };
-		if (hPrimary && ::GetMonitorInfo(hPrimary, &primaryInfo))
-			primaryWork = primaryInfo.rcWork;
-
-		// 若原所在副屏已断开或可见重叠面积过小，自动回退到主显示器工作区居中显示
-		constexpr long long MIN_VISIBLE_OVERLAP_AREA = 120LL * TITLE_BAR_HEIGHT;
-		if (!enumCtx.hasMonitor || enumCtx.bestOverlapArea < MIN_VISIBLE_OVERLAP_AREA)
-		{
-			width = min(width, max(APP_MINWIDTH, primaryWork.Width()));
-			height = min(height, max(APP_MINHEIGHT, primaryWork.Height()));
-			const int left = primaryWork.left + max(0, (primaryWork.Width() - width) / 2);
-			const int top = primaryWork.top + max(0, (primaryWork.Height() - height) / 2);
-			return CRect(left, top, left + width, top + height);
-		}
-
-		const CRect& work = enumCtx.bestWorkRect;
-		width = min(width, max(APP_MINWIDTH, work.Width()));
-		height = min(height, max(APP_MINHEIGHT, work.Height()));
-		const int maxLeft = max(static_cast<int>(work.left), static_cast<int>(work.right) - width);
-		const int maxTop = max(static_cast<int>(work.top), static_cast<int>(work.bottom) - height);
-		const int left = max(static_cast<int>(work.left), min(static_cast<int>(savedRect.left), maxLeft));
-		const int top = max(static_cast<int>(work.top), min(static_cast<int>(savedRect.top), maxTop));
-		return CRect(left, top, left + width, top + height);
-	}
-
-	template<typename Key, typename Item>
-	void TrimBitmapCache(std::map<Key, Item>& cache, std::list<Key>& order,
-		bool oldestAtFront, size_t maxBytes, size_t maxEntries)
-	{
-		size_t bytes = 0;
-		for (const auto& entry : cache)
-		{
-			BITMAP info = { 0 };
-			if (entry.second.hBitmap &&
-				::GetObject(entry.second.hBitmap, sizeof(info), &info))
-				bytes += static_cast<size_t>(info.bmWidthBytes) *
-					static_cast<size_t>(abs(info.bmHeight));
-		}
-		while (order.size() > 1 && (cache.size() > maxEntries || bytes > maxBytes))
-		{
-			Key oldest = oldestAtFront ? order.front() : order.back();
-			if (oldestAtFront)
-				order.pop_front();
-			else
-				order.pop_back();
-			auto it = cache.find(oldest);
-			if (it == cache.end())
-				continue;
-			BITMAP info = { 0 };
-			if (it->second.hBitmap && ::GetObject(it->second.hBitmap, sizeof(info), &info))
-				bytes -= static_cast<size_t>(info.bmWidthBytes) *
-					static_cast<size_t>(abs(info.bmHeight));
-			if (it->second.hBitmap)
-				::DeleteObject(it->second.hBitmap);
-			cache.erase(it);
-		}
-	}
-
-	struct QuadPointF
-	{
-		float x;
-		float y;
-	};
-
-	int ClampRenderDimension(float value)
-	{
-		const int dimension = static_cast<int>(value);
-		return (dimension > 0) ? dimension : 1;
-	}
-
-	fz_matrix BuildPageRenderMatrix(const fz_rect& bounds, float scale, int rotation)
-	{
-		const int normRotation = ((rotation % 360) + 360) % 360;
-		fz_matrix ctm = fz_scale(scale, scale);
-		if (normRotation != 0)
-		{
-			fz_matrix rotate = fz_rotate(static_cast<float>(normRotation));
-			if (normRotation == 90)
-				rotate = fz_pre_translate(rotate, -bounds.x0, -bounds.y1);
-			else if (normRotation == 180)
-				rotate = fz_pre_translate(rotate, -bounds.x1, -bounds.y1);
-			else if (normRotation == 270)
-				rotate = fz_pre_translate(rotate, -bounds.x1, -bounds.y0);
-			ctm = fz_concat(rotate, ctm);
-		}
-		else if (bounds.x0 != 0.0f || bounds.y0 != 0.0f)
-		{
-			ctm = fz_pre_translate(ctm, -bounds.x0, -bounds.y0);
-		}
-		return ctm;
-	}
-
-	QuadPointF TransformPdfPointToBitmap(float x, float y, const fz_rect& bounds,
-		int rotation, float scale)
-	{
-		const float localX = x - bounds.x0;
-		const float localY = y - bounds.y0;
-		const float pageWidth = bounds.x1 - bounds.x0;
-		const float pageHeight = bounds.y1 - bounds.y0;
-
-		switch ((rotation % 360 + 360) % 360)
-		{
-		case 90:
-			return { (pageHeight - localY) * scale, localX * scale };
-		case 180:
-			return { (pageWidth - localX) * scale, (pageHeight - localY) * scale };
-		case 270:
-			return { localY * scale, (pageWidth - localX) * scale };
-		default:
-			return { localX * scale, localY * scale };
-		}
+		if (!pBits || width <= 0 || height <= 0 || stride < width * 4)
+			return;
+		if (theme == PageRenderTheme::SmartNight)
+			ApplySmartNightFilterToBgra(pBits, width, height, stride);
+		else if (theme == PageRenderTheme::DarkSoft)
+			ApplyDarkSoftFilterToBgra(pBits, width, height, stride);
 	}
 }
 
@@ -320,15 +160,9 @@ namespace
 
 CXiaoGongPDFDlg::CXiaoGongPDFDlg(CWnd* pParent /*=nullptr*/)
 	: CDialogEx(IDD_MOUTAIPDF_DIALOG, pParent)
-	, m_ctx(nullptr)
-	, m_doc(nullptr)
-	, m_currentPage(0)
-	, m_zoom(1.0f)
-	, m_totalPages(0)
+	, m_dpi(GetSystemDpiCompat())
 	, m_activeDocIndex(-1)
 	, m_closePending(false)
-	, m_zoomMode(ZOOM_CUSTOM)
-	, m_customZoom(1.0f)
 	, m_scrollBarWidth(0)
 	, m_renderLock()
 	, m_isFullscreen(false)
@@ -353,18 +187,12 @@ CXiaoGongPDFDlg::CXiaoGongPDFDlg(CWnd* pParent /*=nullptr*/)
 	, m_panOffset(0, 0)
 	, m_hHandCursor(nullptr)
 	, m_hHandCursorGrab(nullptr)
-	, m_canDrag(false)
 	, m_isSelecting(false)
 	, m_hasSelection(false)
 	, m_selPageNumber(-1)
 	, m_selectionTextPage(nullptr)
-	, m_scrollPosition(0)
-	, m_scrollPositionH(0)
-	, m_totalScrollHeight(0)
-	, m_totalScrollWidth(0)
-	, m_uniformScale(1.0f)
+	, m_selectionTextCtx(nullptr)
 	, m_hContinuousViewBitmap(nullptr)
-	, m_currentMatchIndex(-1)
 	, m_searchCaseSensitive(false)
 	, m_pSearchParams(nullptr)
 	, m_isSearching(false)
@@ -372,16 +200,14 @@ CXiaoGongPDFDlg::CXiaoGongPDFDlg(CWnd* pParent /*=nullptr*/)
 	, m_isRenderingWheelZoom(false)
 {
 	m_hIcon = AfxGetApp()->LoadIcon(IDR_MAINFRAME);
-	m_hTitleIcon = loadTitleIcon();
-	m_highlightBrush.CreateSolidBrush(RGB(173, 216, 230));  // 浅蓝色
+	m_hTitleIcon = loadTitleIcon(TitleIconSize());
+	m_highlightBrush.CreateSolidBrush(RGB(173, 216, 230));
 	m_whiteBrush.CreateSolidBrush(RGB(240, 244, 248));
-	m_toolbarBrush.CreateSolidBrush(RGB(255, 255, 255));   // 白色（Chrome/Edge 风格工具栏背景）
+	m_toolbarBrush.CreateSolidBrush(RGB(255, 255, 255));
 	m_searchPopupBrush.CreateSolidBrush(RGB(255, 255, 255));
 	LoadRecentFiles();
 
-	// 加载手形光标
 	m_hHandCursor = LoadCursor(NULL, IDC_HAND);
-	// 注意：Windows没有内置的"抓取"光标，我们暂时使用手形光标
 	m_hHandCursorGrab = LoadCursor(NULL, IDC_HAND);
 }
 
@@ -394,64 +220,38 @@ CXiaoGongPDFDlg::~CXiaoGongPDFDlg()
 	TRACE(_T("~CXiaoGongPDFDlg() 析构函数开始\n"));
 #endif
 
-	// 析构仅做"纯资源"清理，不碰 UI
 	CleanupPendingLoad();
-
 	CleanupSearches();
 
-	// 释放可能残留的文本选择页面（必须在 m_ctx 销毁之前）
-	if (m_selectionTextPage && m_ctx)
+	// 释放可能残留的文本选择页面（必须在所属 CPDFDocument 的 fz_context 销毁之前）
+	if (m_selectionTextPage && m_selectionTextCtx)
 	{
-		fz_drop_stext_page(m_ctx, m_selectionTextPage);
+		fz_drop_stext_page(m_selectionTextCtx, m_selectionTextPage);
 	}
 	m_selectionTextPage = nullptr;
+	m_selectionTextCtx = nullptr;
 
-	// 在删除文档对象之前，先将当前活动文档的状态保存回文档对象
-	if (m_activeDocIndex >= 0 && m_activeDocIndex < (int)m_documents.size())
+	// 在删除文档对象之前，持久化当前活动文档的阅读位置
+	if (CPDFDocument* activeDoc = GetActiveDocument())
 	{
-#ifdef _DEBUG
-		TRACE(_T("保存当前文档状态，索引: %d\n"), m_activeDocIndex);
-#endif
-		CPDFDocument* activeDoc = m_documents[m_activeDocIndex];
-		if (activeDoc)
-		{
-			SaveDialogStateToDocument(activeDoc);
-			SaveReadingPosition(activeDoc);
-		}
+		activeDoc->SaveCurrentPageZoomState();
+		SaveReadingPosition(activeDoc);
 	}
 
-	// 清理所有打开的文档
-#ifdef _DEBUG
-	TRACE(_T("开始清理 %d 个文档对象\n"), (int)m_documents.size());
-#endif
-	for (auto doc : m_documents)
+	for (auto* doc : m_documents)
 	{
-		if (doc)
-		{
-#ifdef _DEBUG
-			TRACE(_T("删除文档对象: %p\n"), doc);
-#endif
-			delete doc;
-		}
+		delete doc;
 	}
 	m_documents.clear();
 	m_activeDocIndex = -1;
-#ifdef _DEBUG
-	TRACE(_T("文档对象清理完成\n"));
-#endif
-
-	m_ctx = nullptr;
-	m_doc = nullptr;
 
 	SafeDeleteBitmap(m_hContinuousViewBitmap);
-
 	ResourceRelease();
 
-	// 释放字体和画刷对象
 	if (m_buttonFont.GetSafeHandle())
 		m_buttonFont.DeleteObject();
-	if (m_captureBarFont.GetSafeHandle())
-		m_captureBarFont.DeleteObject();
+	if (m_selectionBarFont.GetSafeHandle())
+		m_selectionBarFont.DeleteObject();
 	if (m_highlightBrush.GetSafeHandle())
 		m_highlightBrush.DeleteObject();
 	if (m_whiteBrush.GetSafeHandle())
@@ -462,41 +262,37 @@ CXiaoGongPDFDlg::~CXiaoGongPDFDlg()
 		m_searchPopupBrush.DeleteObject();
 }
 
-void CXiaoGongPDFDlg::SaveDialogStateToDocument(CPDFDocument* pDoc)
+CPDFDocument* CXiaoGongPDFDlg::GetActiveDocument()
 {
-	if (!pDoc)
-		return;
-
-	if (m_currentPage >= 0 && m_currentPage < m_totalPages)
-	{
-		pDoc->SetCurrentPage(m_currentPage);
-		pDoc->SetZoom(m_customZoom, m_zoomMode);
-		pDoc->SetPanOffset(CPoint(m_scrollPositionH, 0));
-		pDoc->SetCanDrag(m_canDrag);
-		pDoc->SaveCurrentPageZoomState();
-	}
-
-	pDoc->SetUniformScale(m_uniformScale);
-	pDoc->SetScrollPosition(m_scrollPosition);
-	pDoc->SetSearchMatches(m_searchMatches);
-	pDoc->SetCurrentMatchIndex(m_currentMatchIndex);
-
-	CString searchKeyword;
-	if (m_editSearch.GetSafeHwnd())
-		m_editSearch.GetWindowText(searchKeyword);
-	else
-		searchKeyword = m_searchKeyword;
-	pDoc->SetSearchKeyword(searchKeyword);
-
-	pDoc->GetPageRotations() = m_pageRotations;
-	pDoc->SetLayoutMode(m_layoutMode);
+	if (m_activeDocIndex >= 0 && m_activeDocIndex < static_cast<int>(m_documents.size()))
+		return m_documents[m_activeDocIndex];
+	return nullptr;
 }
 
-void CXiaoGongPDFDlg::LoadDialogStateFromDocument(CPDFDocument* pDoc)
+const CPDFDocument* CXiaoGongPDFDlg::GetActiveDocument() const
 {
-	if (!pDoc)
-		return;
+	if (m_activeDocIndex >= 0 && m_activeDocIndex < static_cast<int>(m_documents.size()))
+		return m_documents[m_activeDocIndex];
+	return nullptr;
+}
 
+bool CXiaoGongPDFDlg::HasActiveOpenDocument() const
+{
+	const CPDFDocument* pDoc = GetActiveDocument();
+	return pDoc != nullptr && pDoc->IsOpen();
+}
+
+PageRenderTheme CXiaoGongPDFDlg::CurrentPageRenderTheme() const
+{
+	if (m_readingMode == READING_NIGHT)
+		return PageRenderTheme::SmartNight;
+	if (m_readingMode == READING_DARK_SOFT)
+		return PageRenderTheme::DarkSoft;
+	return PageRenderTheme::Normal;
+}
+
+void CXiaoGongPDFDlg::BindActiveDocumentToUI()
+{
 	ClearSelection();
 	CancelAreaCaptureMode(false);
 	InvalidateLinkCache();
@@ -504,276 +300,76 @@ void CXiaoGongPDFDlg::LoadDialogStateFromDocument(CPDFDocument* pDoc)
 		m_pdfView.SetDisplayBitmap(NULL);
 	m_pendingLinkHit = PdfLinkHit{};
 	m_pendingLinkDocument = nullptr;
-
-	m_ctx = pDoc->GetContext();
-	m_doc = pDoc->GetDocument();
-	m_totalPages = pDoc->GetTotalPages();
-	m_currentPage = pDoc->GetCurrentPage();
-	m_zoom = pDoc->GetZoom();
-	m_zoomMode = pDoc->GetZoomMode();
-	if (m_zoomMode == ZOOM_FIT_PAGE || m_zoomMode == ZOOM_FIT_WIDTH)
-	{
-		m_nextFitMode = m_zoomMode == ZOOM_FIT_PAGE ? ZOOM_FIT_WIDTH : ZOOM_FIT_PAGE;
-		UpdateFitButton();
-	}
-	m_customZoom = pDoc->GetCustomZoom();
-	const CPoint savedPan = pDoc->GetPanOffset();
 	m_panOffset = CPoint(0, 0);
-	m_canDrag = pDoc->GetCanDrag();
-	m_scrollPosition = pDoc->GetScrollPosition();
-	m_scrollPositionH = max(0, savedPan.x);
-	m_searchMatches = pDoc->GetSearchMatches();
-	m_currentMatchIndex = pDoc->GetCurrentMatchIndex();
-	m_searchKeyword = pDoc->GetSearchKeyword();
-	m_pageRotations = pDoc->GetPageRotations();
-	m_layoutMode = pDoc->GetLayoutMode();
-	UpdatePageLayoutButton();
-	UpdateAnnotateButtonColors();
-	RebuildSearchMatchPageIndex();
-}
 
-CString CXiaoGongPDFDlg::ReadingStateKey(const CString& filePath) const
-{
-	CString normalized(filePath);
-	normalized.MakeLower();
-	ULONGLONG hash = 14695981039346656037ULL;
-	for (int i = 0; i < normalized.GetLength(); ++i)
+	if (CPDFDocument* pDoc = GetActiveDocument())
 	{
-		hash ^= static_cast<ULONGLONG>(normalized[i]);
-		hash *= 1099511628211ULL;
-	}
-	CString key;
-	key.Format(_T("%016I64X"), hash);
-	return key;
-}
-
-void CXiaoGongPDFDlg::SaveReadingPosition(CPDFDocument* pDoc)
-{
-	if (!pDoc || pDoc->GetFilePath().IsEmpty())
-		return;
-	CString key = ReadingStateKey(pDoc->GetFilePath());
-	CWinApp* pApp = AfxGetApp();
-	pApp->WriteProfileInt(_T("ReadingPosition"), key + _T("_Page"),
-		pDoc->GetCurrentPage());
-	pApp->WriteProfileInt(_T("ReadingPosition"), key + _T("_Scroll"),
-		pDoc->GetScrollPosition());
-	pApp->WriteProfileInt(_T("ReadingPosition"), key + _T("_Mode"),
-		pDoc->GetZoomMode());
-	pApp->WriteProfileInt(_T("ReadingPosition"), key + _T("_Zoom"),
-		static_cast<int>(pDoc->GetCustomZoom() * 10000.0f));
-	pApp->WriteProfileInt(_T("ReadingPosition"), key + _T("_Scale"),
-		static_cast<int>(pDoc->GetUniformScale() * 10000.0f));
-	pApp->WriteProfileInt(_T("ReadingPosition"), key + _T("_Layout"),
-		static_cast<int>(pDoc->GetLayoutMode()));
-
-	// 持久化单页旋转角度（格式："0:90,3:270"），下次打开自动恢复
-	CString rotSerialized;
-	for (const auto& rotPair : pDoc->GetPageRotations())
-	{
-		const int pageIdx = rotPair.first;
-		const int normDeg = ((rotPair.second % 360) + 360) % 360;
-		if (pageIdx >= 0 && normDeg != 0)
+		pDoc->TouchActive();
+		const ZoomMode zMode = pDoc->GetZoomMode();
+		if (zMode == ZOOM_FIT_PAGE || zMode == ZOOM_FIT_WIDTH)
 		{
-			CString item;
-			item.Format(rotSerialized.IsEmpty() ? _T("%d:%d") : _T(",%d:%d"), pageIdx, normDeg);
-			rotSerialized += item;
+			m_nextFitMode = (zMode == ZOOM_FIT_PAGE) ? ZOOM_FIT_WIDTH : ZOOM_FIT_PAGE;
+			UpdateFitButton();
 		}
 	}
-	pApp->WriteProfileString(_T("ReadingPosition"), key + _T("_Rotations"), rotSerialized);
+	UpdatePageLayoutButton();
+	UpdateAnnotateButtonColors();
+}
+
+void CXiaoGongPDFDlg::TrimIdleInactiveDocuments()
+{
+	const ULONGLONG now = ::GetTickCount64();
+	for (int i = 0; i < static_cast<int>(m_documents.size()); ++i)
+	{
+		if (i == m_activeDocIndex)
+			continue;
+		CPDFDocument* pDoc = m_documents[i];
+		if (!pDoc || !pDoc->IsOpen())
+			continue;
+		if (now - pDoc->GetLastActiveTick() >= INACTIVE_DOC_IDLE_MS &&
+			pDoc->HasInactiveEvictableResources())
+		{
+			CSingleLock lock(&m_renderLock, TRUE);
+			pDoc->TrimInactiveCaches(true);
+		}
+	}
+}
+
+void CXiaoGongPDFDlg::SaveReadingPosition(const CPDFDocument* pDoc)
+{
+	CReadingSessionStore::SaveReadingPosition(pDoc);
 }
 
 void CXiaoGongPDFDlg::RestoreReadingPosition(CPDFDocument* pDoc)
 {
-	if (!pDoc || pDoc->GetFilePath().IsEmpty())
-		return;
-	CString key = ReadingStateKey(pDoc->GetFilePath());
-	CWinApp* pApp = AfxGetApp();
-
-	// 恢复页面视图模式（单页连续 / 双页并排）
-	int layoutMode = static_cast<int>(pApp->GetProfileInt(_T("ReadingPosition"),
-		key + _T("_Layout"), LAYOUT_SINGLE_CONTINUOUS));
-	if (layoutMode != LAYOUT_SINGLE_CONTINUOUS && layoutMode != LAYOUT_TWO_PAGE_SPREAD)
-		layoutMode = LAYOUT_SINGLE_CONTINUOUS;
-	pDoc->SetLayoutMode(static_cast<PageLayoutMode>(layoutMode));
-
-	// 恢复单页旋转角度（须在计算最大页面宽度与滚动恢复前应用）
-	CString rotSerialized = pApp->GetProfileString(_T("ReadingPosition"), key + _T("_Rotations"));
-	if (!rotSerialized.IsEmpty())
-	{
-		int tokenPos = 0;
-		CString token = rotSerialized.Tokenize(_T(","), tokenPos);
-		while (!token.IsEmpty())
-		{
-			const int colon = token.Find(_T(':'));
-			if (colon > 0)
-			{
-				const int pageIdx = _ttoi(token.Left(colon));
-				const int deg = ((_ttoi(token.Mid(colon + 1)) % 360) + 360) % 360;
-				if (pageIdx >= 0 && pageIdx < pDoc->GetTotalPages() &&
-					(deg == 90 || deg == 180 || deg == 270))
-				{
-					pDoc->SetPageRotation(pageIdx, deg);
-				}
-			}
-			token = rotSerialized.Tokenize(_T(","), tokenPos);
-		}
-	}
-
-	int page = static_cast<int>(pApp->GetProfileInt(_T("ReadingPosition"),
-		key + _T("_Page"), -1));
-	if (page < 0 || page >= pDoc->GetTotalPages())
-		return;
-	pDoc->SetCurrentPage(page);
-	pDoc->SetScrollPosition(static_cast<int>(pApp->GetProfileInt(
-		_T("ReadingPosition"), key + _T("_Scroll"), 0)));
-	int mode = static_cast<int>(pApp->GetProfileInt(_T("ReadingPosition"),
-		key + _T("_Mode"), ZOOM_CUSTOM));
-	if (mode < ZOOM_CUSTOM || mode > ZOOM_FIT_PAGE)
-		mode = ZOOM_CUSTOM;
-	float zoom = pApp->GetProfileInt(_T("ReadingPosition"),
-		key + _T("_Zoom"), 10000) / 10000.0f;
-	float scale = pApp->GetProfileInt(_T("ReadingPosition"),
-		key + _T("_Scale"), 0) / 10000.0f;
-	if (zoom > 0.0f && zoom <= 20.0f && scale >= 0.0f && scale <= 20.0f)
-		pDoc->RestoreReadingZoom(static_cast<ZoomMode>(mode), zoom, scale);
+	CReadingSessionStore::RestoreReadingPosition(pDoc);
 }
 
 void CXiaoGongPDFDlg::SaveOpenTabs()
 {
-	CWinApp* pApp = AfxGetApp();
-	const int count = static_cast<int>(m_documents.size());
-	for (int i = 0; i < count; ++i)
-	{
-		CString key;
-		key.Format(_T("File%d"), i);
-		pApp->WriteProfileString(_T("OpenTabs"), key, m_documents[i]->GetFilePath());
-	}
-	pApp->WriteProfileInt(_T("OpenTabs"), _T("Active"), m_activeDocIndex);
-	pApp->WriteProfileInt(_T("OpenTabs"), _T("Count"), count);
+	CReadingSessionStore::SaveOpenTabs(m_documents, m_activeDocIndex);
 }
 
 void CXiaoGongPDFDlg::SaveWindowPlacementState()
 {
-	if (!GetSafeHwnd() || !::IsWindow(GetSafeHwnd()))
-		return;
-
-	WINDOWPLACEMENT wp = { sizeof(WINDOWPLACEMENT) };
-	const BOOL gotWp = ::GetWindowPlacement(GetSafeHwnd(), &wp);
-
-	bool isMaximized = false;
-	if (m_isFullscreen)
-	{
-		isMaximized = m_wasMaximized;
-	}
-	else if (IsIconic())
-	{
-		isMaximized = gotWp && ((wp.flags & WPF_RESTORETOMAXIMIZED) != 0);
-	}
-	else
-	{
-		isMaximized = (IsZoomed() != FALSE);
-	}
-
-	CRect normalRect = m_lastNormalWindowRect;
-	if (!m_isFullscreen && !IsIconic() && !isMaximized)
-	{
-		CRect curRect;
-		GetWindowRect(&curRect);
-		if (curRect.Width() >= APP_MINWIDTH && curRect.Height() >= APP_MINHEIGHT)
-			normalRect = curRect;
-	}
-	else if ((normalRect.Width() < APP_MINWIDTH || normalRect.Height() < APP_MINHEIGHT) && gotWp)
-	{
-		normalRect = CRect(wp.rcNormalPosition);
-	}
-
-	if (normalRect.Width() < APP_MINWIDTH || normalRect.Height() < APP_MINHEIGHT)
-		return;
-
-	CWinApp* pApp = AfxGetApp();
-	if (!pApp)
-		return;
-	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Saved"), 1);
-	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Left"), normalRect.left);
-	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Top"), normalRect.top);
-	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Right"), normalRect.right);
-	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Bottom"), normalRect.bottom);
-	pApp->WriteProfileInt(_T("WindowPlacement"), _T("Maximized"), isMaximized ? 1 : 0);
+	CReadingSessionStore::SaveWindowPlacement(
+		GetSafeHwnd(), m_isFullscreen, m_wasMaximized,
+		m_lastNormalWindowRect, MinWindowWidth(), MinWindowHeight());
 }
 
 void CXiaoGongPDFDlg::RestoreWindowPlacementState()
 {
 	if (!GetSafeHwnd())
 		return;
-
-	CRect initialRect;
-	GetWindowRect(&initialRect);
-	m_lastNormalWindowRect = ClampWindowRectToConnectedMonitors(initialRect);
-
-	CWinApp* pApp = AfxGetApp();
-	const bool hasSaved = pApp &&
-		(pApp->GetProfileInt(_T("WindowPlacement"), _T("Saved"), 0) != 0);
-	if (!hasSaved)
-	{
-		if (initialRect != m_lastNormalWindowRect)
-		{
-			SetWindowPos(nullptr,
-				m_lastNormalWindowRect.left, m_lastNormalWindowRect.top,
-				m_lastNormalWindowRect.Width(), m_lastNormalWindowRect.Height(),
-				SWP_NOZORDER | SWP_NOACTIVATE);
-		}
-		m_windowPlacementRestored = true;
-		return;
-	}
-
-	const int left = static_cast<int>(pApp->GetProfileInt(
-		_T("WindowPlacement"), _T("Left"), m_lastNormalWindowRect.left));
-	const int top = static_cast<int>(pApp->GetProfileInt(
-		_T("WindowPlacement"), _T("Top"), m_lastNormalWindowRect.top));
-	const int right = static_cast<int>(pApp->GetProfileInt(
-		_T("WindowPlacement"), _T("Right"), m_lastNormalWindowRect.right));
-	const int bottom = static_cast<int>(pApp->GetProfileInt(
-		_T("WindowPlacement"), _T("Bottom"), m_lastNormalWindowRect.bottom));
-	const bool savedMaximized = (pApp->GetProfileInt(
-		_T("WindowPlacement"), _T("Maximized"), 0) != 0);
-
-	CRect savedRect(left, top, right, bottom);
-	if (savedRect.Width() >= 100 && savedRect.Height() >= 100 &&
-		savedRect.Width() <= 32768 && savedRect.Height() <= 32768)
-	{
-		m_lastNormalWindowRect = ClampWindowRectToConnectedMonitors(savedRect);
-	}
-
-	// 先设置还原态矩形（定位到目标显示器并记录还原尺寸），再按需切换最大化
-	SetWindowPos(nullptr,
-		m_lastNormalWindowRect.left, m_lastNormalWindowRect.top,
-		m_lastNormalWindowRect.Width(), m_lastNormalWindowRect.Height(),
-		SWP_NOZORDER | SWP_NOACTIVATE);
-	m_windowPlacementRestored = true;
-
-	if (savedMaximized)
-	{
-		ShowWindow(SW_MAXIMIZE);
-	}
+	m_windowPlacementRestored = CReadingSessionStore::RestoreWindowPlacement(
+		GetSafeHwnd(), m_lastNormalWindowRect,
+		MinWindowWidth(), MinWindowHeight(), TitleBarHeight());
 }
 
 void CXiaoGongPDFDlg::RestoreOpenTabs()
 {
-	CWinApp* pApp = AfxGetApp();
-	const int count = min(1000, static_cast<int>(pApp->GetProfileInt(
-		_T("OpenTabs"), _T("Count"), 0)));
-	const int active = static_cast<int>(pApp->GetProfileInt(
-		_T("OpenTabs"), _T("Active"), -1));
-	for (int i = 0; i < count; ++i)
-	{
-		CString key;
-		key.Format(_T("File%d"), i);
-		CString path = pApp->GetProfileString(_T("OpenTabs"), key);
-		if (i == active)
-			m_sessionActivePath = path;
-		if (!path.IsEmpty() && PdfPathFileExists(path))
-			m_sessionRestorePaths.push_back(path);
-	}
+	CReadingSessionStore::LoadOpenTabs(m_sessionRestorePaths, m_sessionActivePath);
+
 	// 命令行/关联打开的文件：全部排入恢复队列，首个作为活动标签。
 	if (m_initialFilePaths.empty() && !m_initialFilePath.IsEmpty())
 		m_initialFilePaths.push_back(m_initialFilePath);
@@ -810,7 +406,7 @@ void CXiaoGongPDFDlg::OpenNextRestoredTab()
 		bool alreadyOpen = false;
 		for (const CPDFDocument* pDoc : m_documents)
 		{
-			if (FullPathForComparison(pDoc->GetFilePath()).CompareNoCase(
+			if (pDoc && FullPathForComparison(pDoc->GetFilePath()).CompareNoCase(
 				FullPathForComparison(path)) == 0)
 			{
 				alreadyOpen = true;
@@ -824,8 +420,9 @@ void CXiaoGongPDFDlg::OpenNextRestoredTab()
 		return;
 	for (int i = 0; i < static_cast<int>(m_documents.size()); ++i)
 	{
-		if (FullPathForComparison(m_documents[i]->GetFilePath()).CompareNoCase(
-			FullPathForComparison(m_sessionActivePath)) == 0)
+		if (m_documents[i] &&
+			FullPathForComparison(m_documents[i]->GetFilePath()).CompareNoCase(
+				FullPathForComparison(m_sessionActivePath)) == 0)
 		{
 			m_tabCtrl.SetCurSel(i);
 			SwitchToDocument(i);
@@ -833,7 +430,7 @@ void CXiaoGongPDFDlg::OpenNextRestoredTab()
 		}
 	}
 	m_sessionRestorePaths.clear();
-	m_sessionRestoreIndex = 0;  // 重置游标，否则下一批入队路径会被跳过
+	m_sessionRestoreIndex = 0;
 	m_sessionActivePath.Empty();
 }
 
@@ -885,7 +482,6 @@ void CXiaoGongPDFDlg::CleanupPendingLoad(PDFLoadParams* pParams)
 
 void CXiaoGongPDFDlg::CleanupBitmap()
 {
-	// 先解除控件中的位图引用，再销毁位图句柄，避免重绘期间访问已释放的 HBITMAP
 	if (m_pdfView.GetSafeHwnd())
 		m_pdfView.SetDisplayBitmap(NULL);
 
@@ -894,7 +490,8 @@ void CXiaoGongPDFDlg::CleanupBitmap()
 
 void CXiaoGongPDFDlg::SafeDeleteBitmap(HBITMAP& hBmp)
 {
-	if (hBmp) {
+	if (hBmp)
+	{
 		DeleteObject(hBmp);
 		hBmp = NULL;
 	}
@@ -902,6 +499,7 @@ void CXiaoGongPDFDlg::SafeDeleteBitmap(HBITMAP& hBmp)
 
 void CXiaoGongPDFDlg::SetControlsVisible(bool visible)
 {
+	const bool hasDoc = HasActiveOpenDocument();
 	int nShow = visible ? SW_SHOW : SW_HIDE;
 	CWnd* controls[] = {
 		&m_toolbar, &m_tabCtrl, &m_btnOpen, &m_btnZoomOut, &m_btnFitWidth, &m_btnFitPage,
@@ -918,11 +516,19 @@ void CXiaoGongPDFDlg::SetControlsVisible(bool visible)
 		&m_btnCloseSearchResults
 	};
 	for (auto* pCtrl : controls)
-		if (pCtrl->GetSafeHwnd()) pCtrl->ShowWindow(nShow);
+	{
+		if (pCtrl->GetSafeHwnd())
+			pCtrl->ShowWindow(nShow);
+	}
 	for (auto& divider : m_toolbarDividers)
-		if (divider.GetSafeHwnd()) divider.ShowWindow(nShow);
+	{
+		if (divider.GetSafeHwnd())
+			divider.ShowWindow(nShow);
+	}
 	if (visible)
 	{
+		if (m_documents.empty() && m_tabCtrl.GetSafeHwnd())
+			m_tabCtrl.ShowWindow(SW_HIDE);
 		CRect clientRect;
 		GetClientRect(&clientRect);
 		layoutToolbar(clientRect.Width());
@@ -935,11 +541,11 @@ void CXiaoGongPDFDlg::SetControlsVisible(bool visible)
 	}
 	UpdateSidebarWindowsVisibility(visible);
 	if (m_searchResultsList.GetSafeHwnd())
-		m_searchResultsList.ShowWindow(visible && m_searchResultsVisible && m_doc ? SW_SHOW : SW_HIDE);
+		m_searchResultsList.ShowWindow(visible && m_searchResultsVisible && hasDoc ? SW_SHOW : SW_HIDE);
 	if (m_searchResultsHeader.GetSafeHwnd())
-		m_searchResultsHeader.ShowWindow(visible && m_searchResultsVisible && m_doc ? SW_SHOW : SW_HIDE);
+		m_searchResultsHeader.ShowWindow(visible && m_searchResultsVisible && hasDoc ? SW_SHOW : SW_HIDE);
 	if (m_btnCloseSearchResults.GetSafeHwnd())
-		m_btnCloseSearchResults.ShowWindow(visible && m_searchResultsVisible && m_doc ? SW_SHOW : SW_HIDE);
+		m_btnCloseSearchResults.ShowWindow(visible && m_searchResultsVisible && hasDoc ? SW_SHOW : SW_HIDE);
 }
 
 void CXiaoGongPDFDlg::RefreshCurrentView()
@@ -950,38 +556,51 @@ void CXiaoGongPDFDlg::RefreshCurrentView()
 
 void CXiaoGongPDFDlg::ScrollToMatchVisible(int pageNum, fz_quad quad)
 {
-	if (pageNum < 0 || pageNum >= (int)m_pageYPositions.size() || pageNum >= (int)m_pageHeights.size())
+	CPDFDocument* pDoc = GetActiveDocument();
+	const auto& pageYPositions = m_layoutEngine.GetPageYPositions();
+	const auto& pageHeights = m_layoutEngine.GetPageHeights();
+	if (!pDoc || !pDoc->IsOpen() || pageNum < 0 ||
+		pageNum >= static_cast<int>(pageYPositions.size()) ||
+		pageNum >= static_cast<int>(pageHeights.size()))
+	{
 		return;
+	}
 
-	fz_rect bounds;
+	fz_rect bounds = {};
 	if (!TryGetPageBaseBounds(pageNum, bounds))
 		return;
 
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
-	const int rotation = GetPageRotation(pageNum);
-	CRect matchRect = TransformQuadToBitmapRect(quad, bounds, rotation, m_uniformScale);
-	int pageYPos = m_pageYPositions[pageNum];
-	int matchTop = pageYPos + matchRect.top;
-	int matchBottom = pageYPos + matchRect.bottom;
-	int visibleTop = m_scrollPosition;
-	int visibleBottom = m_scrollPosition + viewRect.Height();
-	int margin = 50;
+	const int rotation = pDoc->GetPageRotation(pageNum);
+	const float uniformScale = pDoc->GetUniformScale();
+	CRect matchRect = TransformQuadToBitmapRect(quad, bounds, rotation, uniformScale);
+	const int pageYPos = pageYPositions[pageNum];
+	const int matchTop = pageYPos + matchRect.top;
+	const int matchBottom = pageYPos + matchRect.bottom;
+	int scrollV = pDoc->GetScrollPosition();
+	int scrollH = pDoc->GetHorizontalScrollPosition();
+	const int visibleTop = scrollV;
+	const int visibleBottom = scrollV + viewRect.Height();
+	const int margin = DpiScalePx(50);
 	bool needScroll = false;
 	if (matchTop < visibleTop + margin)
 	{
-		m_scrollPosition = matchTop - margin;
+		scrollV = matchTop - margin;
 		needScroll = true;
 	}
 	else if (matchBottom > visibleBottom - margin)
 	{
-		m_scrollPosition = matchBottom - viewRect.Height() + margin;
+		scrollV = matchBottom - viewRect.Height() + margin;
 		needScroll = true;
 	}
 
-	int maxScrollV = max(0, m_totalScrollHeight - viewRect.Height());
+	const int maxScrollV = max(0, m_layoutEngine.GetTotalScrollHeight() - viewRect.Height());
 	if (needScroll)
-		m_scrollPosition = max(0, min(m_scrollPosition, maxScrollV));
+	{
+		scrollV = max(0, min(scrollV, maxScrollV));
+		pDoc->SetScrollPosition(scrollV);
+	}
 
 	int curOffsetX = 0;
 	int curOffsetY = 0;
@@ -996,15 +615,15 @@ void CXiaoGongPDFDlg::ScrollToMatchVisible(int pageNum, fz_quad quad)
 			(matchLeft < margin || matchRight > viewRect.Width() - margin))
 		{
 			const int targetDeltaX = matchLeft - viewRect.Width() / 3;
-			m_scrollPositionH = max(0, min(horizContentWidth - viewRect.Width(),
-				m_scrollPositionH + targetDeltaX));
+			scrollH = max(0, min(horizContentWidth - viewRect.Width(), scrollH + targetDeltaX));
+			pDoc->SetHorizontalScrollPosition(scrollH);
 			needScroll = true;
 		}
 	}
 
 	if (needScroll)
 	{
-		m_scrollPosition = max(0, min(m_scrollPosition, maxScrollV));
+		pDoc->SetScrollPosition(max(0, min(pDoc->GetScrollPosition(), maxScrollV)));
 		UpdateScrollBar();
 		RenderVisiblePages();
 	}
@@ -1027,7 +646,6 @@ void CXiaoGongPDFDlg::DoDataExchange(CDataExchange* pDX)
 	DDX_Control(pDX, IDC_PAGE_TOTAL, m_pageTotal);
 	DDX_Control(pDX, IDC_STATUS_BAR, m_statusBar);
 
-	// 搜索控件绑定
 	DDX_Control(pDX, IDC_EDIT_SEARCH, m_editSearch);
 	DDX_Control(pDX, IDC_BTN_FIND, m_btnFind);
 	DDX_Control(pDX, IDC_BTN_PREV_MATCH, m_btnPrevMatch);
@@ -1040,10 +658,11 @@ BEGIN_MESSAGE_MAP(CXiaoGongPDFDlg, CDialogEx)
 	ON_WM_PAINT()
 	ON_WM_QUERYDRAGICON()
 	ON_WM_CTLCOLOR()
-	ON_WM_ERASEBKGND()  // ★★★ 拦截背景擦除消息，防止窗口调整大小时的闪烁
+	ON_WM_ERASEBKGND()
+	ON_MESSAGE(WM_DPICHANGED, &CXiaoGongPDFDlg::OnDpiChanged)
 	ON_COMMAND(ID_MENU_OPEN, &CXiaoGongPDFDlg::onMenuOpen)
-	ON_COMMAND(ID_MENU_EXIT,&CXiaoGongPDFDlg::onMenuExit)
-	ON_COMMAND(ID_MENU_ABOUT,&CXiaoGongPDFDlg::onMenuAbout)
+	ON_COMMAND(ID_MENU_EXIT, &CXiaoGongPDFDlg::onMenuExit)
+	ON_COMMAND(ID_MENU_ABOUT, &CXiaoGongPDFDlg::onMenuAbout)
 	ON_COMMAND(ID_MENU_PRINT, &CXiaoGongPDFDlg::onMenuPrint)
 	ON_COMMAND(ID_MENU_SET_DEFAULT, &CXiaoGongPDFDlg::onMenuSetDefault)
 	ON_COMMAND(ID_MENU_SHORTCUTS, &CXiaoGongPDFDlg::onMenuShortcuts)
@@ -1057,22 +676,22 @@ BEGIN_MESSAGE_MAP(CXiaoGongPDFDlg, CDialogEx)
 	ON_COMMAND(ID_MENU_ANNOT_UNDERLINE, &CXiaoGongPDFDlg::OnMenuAnnotUnderline)
 	ON_COMMAND(ID_MENU_ANNOT_STRIKEOUT, &CXiaoGongPDFDlg::OnMenuAnnotStrikeout)
 	ON_COMMAND(ID_MENU_ANNOT_TEXT_NOTE, &CXiaoGongPDFDlg::OnMenuAnnotTextNote)
-	ON_COMMAND_RANGE(ID_MENU_READING_NORMAL, ID_MENU_READING_EYE, &CXiaoGongPDFDlg::OnReadingMode)
+	ON_COMMAND_RANGE(ID_MENU_READING_NORMAL, ID_MENU_READING_DARK_SOFT, &CXiaoGongPDFDlg::OnReadingMode)
 	ON_COMMAND_RANGE(ID_MENU_RECENT_FILE_1, ID_MENU_RECENT_FILE_10, &CXiaoGongPDFDlg::onMenuRecentFile)
 	ON_NOTIFY(TVN_SELCHANGED, IDC_OUTLINE_TREE, &CXiaoGongPDFDlg::OnOutlineSelectionChanged)
 	ON_NOTIFY(LVN_ITEMCHANGED, IDC_SEARCH_RESULTS_LIST, &CXiaoGongPDFDlg::OnSearchResultSelected)
 	ON_NOTIFY(TCN_SELCHANGE, IDC_TAB_CONTROL, &CXiaoGongPDFDlg::OnTabSelChange)
-	ON_MESSAGE(WM_TAB_CLOSE_REQUEST, &CXiaoGongPDFDlg::OnTabCloseButton)  // 标签页关闭消息
-	ON_MESSAGE(WM_TAB_REORDER_REQUEST, &CXiaoGongPDFDlg::OnTabReorder)    // 标签页拖拽重排消息
-	ON_MESSAGE(WM_TAB_CONTEXT_MENU, &CXiaoGongPDFDlg::OnTabContextMenu)   // 标签页右键菜单消息
+	ON_MESSAGE(WM_TAB_CLOSE_REQUEST, &CXiaoGongPDFDlg::OnTabCloseButton)
+	ON_MESSAGE(WM_TAB_REORDER_REQUEST, &CXiaoGongPDFDlg::OnTabReorder)
+	ON_MESSAGE(WM_TAB_CONTEXT_MENU, &CXiaoGongPDFDlg::OnTabContextMenu)
 	ON_WM_SIZE()
 	ON_WM_WINDOWPOSCHANGED()
-	ON_MESSAGE(WM_USER + 101, &CXiaoGongPDFDlg::OnOpenInitialFile)  // 延迟打开初始文件
-	ON_MESSAGE(WM_PDF_LOAD_COMPLETE, &CXiaoGongPDFDlg::OnPDFLoadComplete)  // PDF后台加载完成
+	ON_MESSAGE(WM_USER + 101, &CXiaoGongPDFDlg::OnOpenInitialFile)
+	ON_MESSAGE(WM_PDF_LOAD_COMPLETE, &CXiaoGongPDFDlg::OnPDFLoadComplete)
 	ON_MESSAGE(WM_PDF_LOAD_CANCELLED, &CXiaoGongPDFDlg::OnPDFLoadCancelled)
-	ON_MESSAGE(WM_SEARCH_COMPLETE, &CXiaoGongPDFDlg::OnSearchComplete)  // 搜索后台完成
+	ON_MESSAGE(WM_SEARCH_COMPLETE, &CXiaoGongPDFDlg::OnSearchComplete)
 	ON_MESSAGE(WM_SEARCH_PROGRESS, &CXiaoGongPDFDlg::OnSearchProgress)
-	ON_MESSAGE(WM_FILE_CHANGED, &CXiaoGongPDFDlg::OnFileChanged)  // 文件变化通知
+	ON_MESSAGE(WM_FILE_CHANGED, &CXiaoGongPDFDlg::OnFileChanged)
 	ON_MESSAGE(WM_APPCOMMAND, &CXiaoGongPDFDlg::OnAppCommandMsg)
 	ON_WM_TIMER()
 	ON_WM_MOUSEWHEEL()
@@ -1120,20 +739,16 @@ BEGIN_MESSAGE_MAP(CXiaoGongPDFDlg, CDialogEx)
 	ON_WM_SETCURSOR()
 	ON_WM_COPYDATA()
 	ON_WM_DESTROY()
-	ON_WM_VSCROLL()  // ★★★ 添加垂直滚动条消息处理（连续滚动模式）
-	ON_WM_HSCROLL()  // ★★★ 添加横向滚动条消息处理
+	ON_WM_VSCROLL()
+	ON_WM_HSCROLL()
 END_MESSAGE_MAP()
 
-void CXiaoGongPDFDlg::onMenuOpen() {
-#ifdef _DEBUG
-	TRACE(_T("onMenuOpen() \n"));
-#endif
-
+void CXiaoGongPDFDlg::onMenuOpen()
+{
 	CFileDialog fileDlg(TRUE, _T("pdf"), NULL,
 		OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_ALLOWMULTISELECT | OFN_EXPLORER,
 		_T("PDF Files (*.pdf)|*.pdf|All Files (*.*)|*.*||"), this);
 
-	// 挂载大容量动态缓冲区，支持一次多选大量文件及超过 MAX_PATH (260) 的超长路径
 	constexpr size_t FILE_DIALOG_BUFFER_CHARS = 128u * 1024u;
 	std::vector<TCHAR> fileBuffer(FILE_DIALOG_BUFFER_CHARS, _T('\0'));
 	fileDlg.m_ofn.lpstrFile = fileBuffer.data();
@@ -1156,7 +771,7 @@ void CXiaoGongPDFDlg::onMenuOpen() {
 			if (pCursor >= pEnd)
 				return false;
 			outToken.SetString(pStart, static_cast<int>(pCursor - pStart));
-			++pCursor;  // 跳过当前字符串的结尾 '\0'
+			++pCursor;
 			return true;
 		};
 
@@ -1165,12 +780,10 @@ void CXiaoGongPDFDlg::onMenuOpen() {
 		{
 			if (pCursor >= pEnd || *pCursor == _T('\0'))
 			{
-				// 仅选中单个文件：首项即为完整文件路径
 				selectedPaths.push_back(firstEntry);
 			}
 			else
 			{
-				// 选中多个文件：首项为目录路径，后续各项为文件名（或搜索结果中的完整路径）
 				CString dirPrefix = firstEntry;
 				if (!dirPrefix.IsEmpty() &&
 					dirPrefix[dirPrefix.GetLength() - 1] != _T('\\') &&
@@ -1193,36 +806,23 @@ void CXiaoGongPDFDlg::onMenuOpen() {
 		}
 
 		if (!selectedPaths.empty())
-		{
 			OpenMultiplePdfFiles(selectedPaths);
-		}
 	}
 }
 
-void CXiaoGongPDFDlg::onMenuExit() {
-#ifdef _DEBUG
-	TRACE(_T("onMenuExit() \n"));
-#endif
-
+void CXiaoGongPDFDlg::onMenuExit()
+{
 	PostMessage(WM_CLOSE);
 }
 
-void CXiaoGongPDFDlg::onMenuAbout() {
-#ifdef _DEBUG
-	TRACE(_T("onMenuAbout() \n"));
-#endif
+void CXiaoGongPDFDlg::onMenuAbout()
+{
 	CDialogEx aboutDlg(IDD_ABOUTBOX);
 	aboutDlg.DoModal();
-
 }
 
 void CXiaoGongPDFDlg::onMenuSetDefault()
 {
-#ifdef _DEBUG
-	TRACE(_T("onMenuSetDefault() \n"));
-#endif
-
-	// 动态扩容获取当前程序完整路径，兼容超过 MAX_PATH 的深层安装目录
 	std::vector<TCHAR> pathBuffer(MAX_PATH, _T('\0'));
 	DWORD pathLength = 0;
 	for (;;)
@@ -1245,54 +845,57 @@ void CXiaoGongPDFDlg::onMenuSetDefault()
 
 	CString exePath(pathBuffer.data(), static_cast<int>(pathLength));
 	CString commandLine;
-	// 设置命令行格式，%1 会被 Windows 替换为文件路径
-	commandLine.Format(_T("\"%s\" \"%%1\""), exePath);
+	commandLine.Format(_T("\"%s\" \"%%1\""), exePath.GetString());
 
-	// 设置注册表项，将此程序设为PDF默认阅读器
-	HKEY hKey;
-	LONG result;
-	DWORD dwDisposition;
+	HKEY hKey = nullptr;
+	LONG result = 0;
+	DWORD dwDisposition = 0;
 	bool registered = true;
 
-	// 注册程序标识符；系统默认应用由用户在系统设置中选择。
 	result = RegCreateKeyEx(HKEY_CURRENT_USER, _T("Software\\Classes\\XiaoGongPDF.Document"), 0, NULL,
 		REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, &dwDisposition);
 	if (result == ERROR_SUCCESS)
 	{
-		registered &= RegSetValueEx(hKey, NULL, 0, REG_SZ, (BYTE*)_T("PDF Document"),
-			(DWORD)((_tcslen(_T("PDF Document")) + 1) * sizeof(TCHAR))) == ERROR_SUCCESS;
+		registered &= RegSetValueEx(hKey, NULL, 0, REG_SZ, (const BYTE*)_T("PDF Document"),
+			static_cast<DWORD>((_tcslen(_T("PDF Document")) + 1) * sizeof(TCHAR))) == ERROR_SUCCESS;
 		RegCloseKey(hKey);
 	}
-	else registered = false;
+	else
+	{
+		registered = false;
+	}
 
-	// 2.5. 设置默认图标
 	CString iconPath;
-	iconPath.Format(_T("\"%s\",0"), exePath);  // 使用程序的第一个图标资源
+	iconPath.Format(_T("\"%s\",0"), exePath.GetString());
 	result = RegCreateKeyEx(HKEY_CURRENT_USER, _T("Software\\Classes\\XiaoGongPDF.Document\\DefaultIcon"),
 		0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, &dwDisposition);
 	if (result == ERROR_SUCCESS)
 	{
-		registered &= RegSetValueEx(hKey, NULL, 0, REG_SZ, (BYTE*)(LPCTSTR)iconPath,
-			(iconPath.GetLength() + 1) * sizeof(TCHAR)) == ERROR_SUCCESS;
+		registered &= RegSetValueEx(hKey, NULL, 0, REG_SZ, (const BYTE*)(LPCTSTR)iconPath,
+			static_cast<DWORD>((iconPath.GetLength() + 1) * sizeof(TCHAR))) == ERROR_SUCCESS;
 		RegCloseKey(hKey);
 	}
-	else registered = false;
+	else
+	{
+		registered = false;
+	}
 
-	// 3. 设置打开命令
 	result = RegCreateKeyEx(HKEY_CURRENT_USER, _T("Software\\Classes\\XiaoGongPDF.Document\\shell\\open\\command"),
 		0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, &dwDisposition);
 	if (result == ERROR_SUCCESS)
 	{
-		registered &= RegSetValueEx(hKey, NULL, 0, REG_SZ, (BYTE*)(LPCTSTR)commandLine,
-			(commandLine.GetLength() + 1) * sizeof(TCHAR)) == ERROR_SUCCESS;
+		registered &= RegSetValueEx(hKey, NULL, 0, REG_SZ, (const BYTE*)(LPCTSTR)commandLine,
+			static_cast<DWORD>((commandLine.GetLength() + 1) * sizeof(TCHAR))) == ERROR_SUCCESS;
 		RegCloseKey(hKey);
 	}
-	else registered = false;
+	else
+	{
+		registered = false;
+	}
 
-	// 5. 注册应用程序能力
 	CString appName = _T("XiaoGongPDF.exe");
 	CString capabilitiesPath;
-	capabilitiesPath.Format(_T("Software\\%s\\Capabilities"), appName);
+	capabilitiesPath.Format(_T("Software\\%s\\Capabilities"), appName.GetString());
 
 	result = RegCreateKeyEx(HKEY_CURRENT_USER, capabilitiesPath, 0, NULL,
 		REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, &dwDisposition);
@@ -1300,39 +903,48 @@ void CXiaoGongPDFDlg::onMenuSetDefault()
 	{
 		CString appDesc = _T("小龚PDF阅读器");
 		registered &= RegSetValueEx(hKey, _T("ApplicationDescription"), 0, REG_SZ,
-			(BYTE*)(LPCTSTR)appDesc, (appDesc.GetLength() + 1) * sizeof(TCHAR)) == ERROR_SUCCESS;
+			(const BYTE*)(LPCTSTR)appDesc,
+			static_cast<DWORD>((appDesc.GetLength() + 1) * sizeof(TCHAR))) == ERROR_SUCCESS;
 		registered &= RegSetValueEx(hKey, _T("ApplicationName"), 0, REG_SZ,
-			(BYTE*)(LPCTSTR)appDesc, (appDesc.GetLength() + 1) * sizeof(TCHAR)) == ERROR_SUCCESS;
+			(const BYTE*)(LPCTSTR)appDesc,
+			static_cast<DWORD>((appDesc.GetLength() + 1) * sizeof(TCHAR))) == ERROR_SUCCESS;
 		RegCloseKey(hKey);
 	}
-	else registered = false;
+	else
+	{
+		registered = false;
+	}
 
-	// 6. 注册文件关联
 	CString fileAssocPath;
-	fileAssocPath.Format(_T("%s\\FileAssociations"), capabilitiesPath);
+	fileAssocPath.Format(_T("%s\\FileAssociations"), capabilitiesPath.GetString());
 	result = RegCreateKeyEx(HKEY_CURRENT_USER, fileAssocPath, 0, NULL,
 		REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, &dwDisposition);
 	if (result == ERROR_SUCCESS)
 	{
-		registered &= RegSetValueEx(hKey, _T(".pdf"), 0, REG_SZ, (BYTE*)_T("XiaoGongPDF.Document"),
-			(DWORD)((_tcslen(_T("XiaoGongPDF.Document")) + 1) * sizeof(TCHAR))) == ERROR_SUCCESS;
+		registered &= RegSetValueEx(hKey, _T(".pdf"), 0, REG_SZ, (const BYTE*)_T("XiaoGongPDF.Document"),
+			static_cast<DWORD>((_tcslen(_T("XiaoGongPDF.Document")) + 1) * sizeof(TCHAR))) == ERROR_SUCCESS;
 		RegCloseKey(hKey);
 	}
-	else registered = false;
+	else
+	{
+		registered = false;
+	}
 
-	// 7. 注册到已注册应用程序列表
 	CString regAppsPath = _T("Software\\RegisteredApplications");
 	result = RegCreateKeyEx(HKEY_CURRENT_USER, regAppsPath, 0, NULL,
 		REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, &dwDisposition);
 	if (result == ERROR_SUCCESS)
 	{
 		CString capabilitiesRegPath;
-		capabilitiesRegPath.Format(_T("Software\\%s\\Capabilities"), appName);
-		registered &= RegSetValueEx(hKey, appName, 0, REG_SZ, (BYTE*)(LPCTSTR)capabilitiesRegPath,
-			(capabilitiesRegPath.GetLength() + 1) * sizeof(TCHAR)) == ERROR_SUCCESS;
+		capabilitiesRegPath.Format(_T("Software\\%s\\Capabilities"), appName.GetString());
+		registered &= RegSetValueEx(hKey, appName, 0, REG_SZ, (const BYTE*)(LPCTSTR)capabilitiesRegPath,
+			static_cast<DWORD>((capabilitiesRegPath.GetLength() + 1) * sizeof(TCHAR))) == ERROR_SUCCESS;
 		RegCloseKey(hKey);
 	}
-	else registered = false;
+	else
+	{
+		registered = false;
+	}
 	if (!registered)
 	{
 		MessageBox(_T("注册 PDF 阅读器失败，请检查当前用户的注册表权限。"),
@@ -1340,37 +952,28 @@ void CXiaoGongPDFDlg::onMenuSetDefault()
 		return;
 	}
 
-	// 通知系统文件关联已更改
 	SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
 
-	// 检测Windows版本，如果是Windows 10及以上，打开系统设置
-	OSVERSIONINFOEX osvi;
-	ZeroMemory(&osvi, sizeof(OSVERSIONINFOEX));
-	osvi.dwOSVersionInfoSize = sizeof(OSVERSIONINFOEX);
-
-	// 使用 RtlGetVersion 获取真实的系统版本（GetVersionEx 在 Windows 8.1+ 可能返回错误信息）
 	typedef LONG(WINAPI* RtlGetVersionPtr)(PRTL_OSVERSIONINFOW);
 	HMODULE hNtdll = GetModuleHandle(_T("ntdll.dll"));
 	if (hNtdll)
 	{
-		RtlGetVersionPtr RtlGetVersion = (RtlGetVersionPtr)GetProcAddress(hNtdll, "RtlGetVersion");
+		RtlGetVersionPtr RtlGetVersion = reinterpret_cast<RtlGetVersionPtr>(
+			GetProcAddress(hNtdll, "RtlGetVersion"));
 		if (RtlGetVersion)
 		{
 			RTL_OSVERSIONINFOW rovi = { 0 };
 			rovi.dwOSVersionInfoSize = sizeof(rovi);
-			if (RtlGetVersion(&rovi) == 0)
+			if (RtlGetVersion(&rovi) == 0 && rovi.dwMajorVersion >= 10)
 			{
-				// Windows 10 的版本号是 10.0
-				if (rovi.dwMajorVersion >= 10)
+				HINSTANCE hShellRes = ShellExecute(NULL, _T("open"),
+					_T("ms-settings:defaultapps"), NULL, NULL, SW_SHOW);
+				if (reinterpret_cast<INT_PTR>(hShellRes) <= 32)
 				{
-					// Windows 10 及以上，由用户在系统设置中完成默认应用选择。
-					HINSTANCE result = ShellExecute(NULL, _T("open"),
-						_T("ms-settings:defaultapps"), NULL, NULL, SW_SHOW);
-					if ((INT_PTR)result <= 32)
-						MessageBox(_T("已注册阅读器，但无法打开默认应用设置。请手动在系统设置中选择。"),
-							_T("提示"), MB_OK | MB_ICONINFORMATION);
-					return;
+					MessageBox(_T("已注册阅读器，但无法打开默认应用设置。请手动在系统设置中选择。"),
+						_T("提示"), MB_OK | MB_ICONINFORMATION);
 				}
+				return;
 			}
 		}
 	}
@@ -1381,35 +984,149 @@ void CXiaoGongPDFDlg::onMenuSetDefault()
 
 void CXiaoGongPDFDlg::onMenuShortcuts()
 {
-#ifdef _DEBUG
-	TRACE(_T("onMenuShortcuts() \n"));
-#endif
-
-	// 显示快捷键设置对话框
 	if (m_shortcutsDialog.GetSafeHwnd() == NULL)
-	{
 		m_shortcutsDialog.Create(IDD_SHORTCUTS_DIALOG, this);
-	}
 	m_shortcutsDialog.ShowWindow(SW_SHOW);
 	m_shortcutsDialog.SetForegroundWindow();
 }
 
+void CXiaoGongPDFDlg::RebuildDpiResources()
+{
+	if (m_hTitleIcon)
+	{
+		::DestroyIcon(m_hTitleIcon);
+		m_hTitleIcon = nullptr;
+	}
+	m_hTitleIcon = loadTitleIcon(TitleIconSize());
+
+	m_scrollBarWidth = GetSystemMetricsForDpiCompat(SM_CXVSCROLL, m_dpi);
+
+	LOGFONT lf = {};
+	lf.lfHeight = -DpiScalePx(16);
+	lf.lfWeight = FW_MEDIUM;
+	lf.lfCharSet = DEFAULT_CHARSET;
+	lf.lfOutPrecision = OUT_DEFAULT_PRECIS;
+	lf.lfClipPrecision = CLIP_DEFAULT_PRECIS;
+	lf.lfQuality = CLEARTYPE_QUALITY;
+	lf.lfPitchAndFamily = DEFAULT_PITCH | FF_SWISS;
+	_tcscpy_s(lf.lfFaceName, _T("微软雅黑"));
+
+	if (m_buttonFont.GetSafeHandle())
+		m_buttonFont.DeleteObject();
+	m_buttonFont.CreateFontIndirect(&lf);
+
+	if (m_selectionBarFont.GetSafeHandle())
+		m_selectionBarFont.DeleteObject();
+	m_selectionBarFont.CreateFont(-DpiScalePx(13), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, 0,
+		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑"));
+
+	CWnd* fontControls[] = {
+		&m_btnFirst, &m_btnPrevPage, &m_btnNextPage, &m_btnPrint, &m_btnSnapshot,
+		&m_btnPageLayout, &m_btnAnnotate, &m_btnOpen, &m_btnZoomOut, &m_btnFitWidth,
+		&m_btnFitPage, &m_btnZoomIn, &m_btnMore, &m_btnMinimize, &m_btnMaximize,
+		&m_btnCloseWindow, &m_btnLast, &m_btnFullscreen, &m_btnRotateLeft,
+		&m_btnRotateRight, &m_btnEdit, &m_btnFind, &m_btnPrevMatch, &m_btnNextMatch,
+		&m_editCurrent, &m_pageTotal, &m_editSearch, &m_statusBar, &m_zoomStatus,
+		&m_outlineTree, &m_searchResultsHeader, &m_searchResultsList, &m_searchMatchCount
+	};
+	for (CWnd* pWnd : fontControls)
+	{
+		if (pWnd && pWnd->GetSafeHwnd())
+			pWnd->SetFont(&m_buttonFont, FALSE);
+	}
+
+	CCustomButton* allButtons[] = {
+		&m_btnOpen, &m_btnZoomOut, &m_btnFitWidth, &m_btnFitPage, &m_btnZoomIn,
+		&m_btnMore, &m_btnMinimize, &m_btnMaximize, &m_btnCloseWindow,
+		&m_btnFirst, &m_btnPrevPage, &m_btnNextPage, &m_btnLast,
+		&m_btnPrint, &m_btnSnapshot, &m_btnPageLayout, &m_btnAnnotate,
+		&m_btnFullscreen, &m_btnRotateLeft, &m_btnRotateRight,
+		&m_btnEdit, &m_btnOutline, &m_btnFind, &m_btnPrevMatch,
+		&m_btnNextMatch, &m_btnCloseSearchPopup, &m_btnCloseSearchResults
+	};
+	for (CCustomButton* pBtn : allButtons)
+	{
+		if (pBtn)
+			pBtn->OnDpiChanged(m_dpi);
+	}
+
+	m_tabCtrl.OnDpiChanged(m_dpi);
+	if (m_tabCtrl.GetSafeHwnd())
+		m_tabCtrl.SetTabHeight(TitleBarHeight());
+	m_pdfView.OnDpiChanged(m_dpi);
+	m_pdfVerticalScrollBar.OnDpiChanged(m_dpi);
+	m_pdfHorizontalScrollBar.OnDpiChanged(m_dpi);
+	m_sidebarHeader.OnDpiChanged(m_dpi);
+	m_thumbnailListWnd.OnDpiChanged(m_dpi);
+	m_annotListWnd.OnDpiChanged(m_dpi);
+	m_areaCapture.OnDpiChanged(m_dpi);
+	m_inlineAnnotCtrl.OnDpiChanged(m_dpi);
+
+	if (m_searchResultsList.GetSafeHwnd())
+		m_searchResultsList.SetColumnWidth(0, DpiScalePx(58));
+}
+
+LRESULT CXiaoGongPDFDlg::OnDpiChanged(WPARAM wParam, LPARAM lParam)
+{
+	const UINT newDpi = HIWORD(wParam) > 0 ? HIWORD(wParam) : GetDpiForHwnd(GetSafeHwnd());
+	const RECT* pSuggestedRect = reinterpret_cast<const RECT*>(lParam);
+	const UINT oldDpi = m_dpi > 0 ? m_dpi : XGP_BASE_DPI;
+
+	if (newDpi != oldDpi)
+	{
+		m_dpi = newDpi;
+		if (CPDFDocument* pDoc = GetActiveDocument())
+		{
+			if (pDoc->IsOpen() && pDoc->GetZoomMode() == ZOOM_CUSTOM && pDoc->GetUniformScale() > 0.0f)
+			{
+				const float dpiRatio = static_cast<float>(newDpi) / static_cast<float>(oldDpi);
+				pDoc->SetUniformScale(pDoc->GetUniformScale() * dpiRatio);
+				pDoc->SetScrollPosition(static_cast<int>(std::round(pDoc->GetScrollPosition() * dpiRatio)));
+				pDoc->SetHorizontalScrollPosition(
+					static_cast<int>(std::round(pDoc->GetHorizontalScrollPosition() * dpiRatio)));
+			}
+		}
+		RebuildDpiResources();
+	}
+
+	m_suppressResizeRender = true;
+	if (pSuggestedRect && !m_isFullscreen && GetSafeHwnd())
+	{
+		SetWindowPos(nullptr,
+			pSuggestedRect->left,
+			pSuggestedRect->top,
+			pSuggestedRect->right - pSuggestedRect->left,
+			pSuggestedRect->bottom - pSuggestedRect->top,
+			SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+	m_suppressResizeRender = false;
+	KillTimer(TIMER_ID_RESIZE_DEBOUNCE);
+
+	if (GetSafeHwnd() && !m_isFullscreen && !IsIconic())
+	{
+		CRect clientRect;
+		GetClientRect(&clientRect);
+		SendMessage(WM_SIZE, IsZoomed() ? SIZE_MAXIMIZED : SIZE_RESTORED,
+			MAKELPARAM(clientRect.Width(), clientRect.Height()));
+	}
+	else if (HasActiveOpenDocument())
+	{
+		PerformResizeRender();
+	}
+	return 0;
+}
+
 BOOL CXiaoGongPDFDlg::OnInitDialog()
 {
-#ifdef _DEBUG
-	TRACE(_T("OnInitDialog() \n"));
-#endif
-
 	CDialogEx::OnInitDialog();
 	::SetProp(GetSafeHwnd(), XIAOGONG_MAINWND_PROP, reinterpret_cast<HANDLE>(1));
+	m_dpi = GetDpiForHwnd(GetSafeHwnd());
 
-	// 标签栏承担标题区，保留系统窗口的缩放边框。
-	// SS_WHITERECT ignores WM_CTLCOLORSTATIC and always paints the toolbar white.
 	m_toolbar.ModifyStyle(SS_TYPEMASK, SS_LEFT | WS_CLIPSIBLINGS, SWP_FRAMECHANGED);
 	ModifyStyle(0, WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN);
 	ModifyStyle(WS_CAPTION, 0, SWP_FRAMECHANGED);
 
-	// ★★★ 禁用DWM窗口过渡动画，防止最大化→还原时DWM短暂显示旧大尺寸内容导致的边界溢出
 	BOOL fDisableTransitions = TRUE;
 	DwmSetWindowAttribute(GetSafeHwnd(), DWMWA_TRANSITIONS_FORCEDISABLED,
 		&fDisableTransitions, sizeof(fDisableTransitions));
@@ -1417,57 +1134,46 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 	SetIcon(m_hIcon, TRUE);
 	SetIcon(m_hIcon, FALSE);
 
-	// 显示PDF 需要设置控件类型如下
-	// 设置 Picture Control 样式
 	DWORD style = m_pdfView.GetStyle();
 	style = (style & ~SS_TYPEMASK & ~WS_VSCROLL & ~WS_HSCROLL) |
 		SS_BITMAP | SS_CENTERIMAGE | SS_NOTIFY;
 	::SetWindowLong(m_pdfView.GetSafeHwnd(), GWL_STYLE, style);
-
-	// 更新控件
 	m_pdfView.ModifyStyle(WS_VSCROLL | WS_HSCROLL,
 		SS_NOTIFY | SS_CENTERIMAGE | WS_CLIPSIBLINGS);
-
-	// ★★★ 启用WS_EX_COMPOSITED扩展样式，使用桌面合成来减少高刷新率显示器上的闪烁
-	// 这会让Windows使用双缓冲合成来渲染控件，避免直接绘制时的闪白问题
 	m_pdfView.ModifyStyleEx(0, WS_EX_COMPOSITED);
-
-	// ★★★ 使用FALSE参数避免擦除背景，减少闪烁
 	m_pdfView.Invalidate(FALSE);
 	m_pdfView.UpdateWindow();
 
-	// ★★★ 初始化自定义PDF预览控件，使其能够转发滚动条消息
+	const int sbSize = ScrollBarThickness();
 	m_pdfView.SetParentDlg(this);
 	m_pdfVerticalScrollBar.SetParentDlg(this);
 	m_pdfVerticalScrollBar.CreateEx(0, AfxRegisterWndClass(CS_DBLCLKS,
 		::LoadCursor(nullptr, IDC_ARROW)), _T("PDF vertical scrollbar"),
-		WS_CHILD, CRect(0, 0, 16, 100), this, 0);
+		WS_CHILD, CRect(0, 0, sbSize, 100), this, 0);
 	m_pdfHorizontalScrollBar.SetParentDlg(this);
 	m_pdfHorizontalScrollBar.CreateEx(0, AfxRegisterWndClass(CS_DBLCLKS,
 		::LoadCursor(nullptr, IDC_ARROW)), _T("PDF horizontal scrollbar"),
-		WS_CHILD, CRect(0, 0, 100, 16), this, 0);
+		WS_CHILD, CRect(0, 0, 100, sbSize), this, 0);
 	m_pdfScrollCorner.Create(_T(""), WS_CHILD | SS_LEFT,
-		CRect(0, 0, 16, 16), this, 0);
+		CRect(0, 0, sbSize, sbSize), this, 0);
 
-	// 初始状态隐藏滚动条（未加载PDF时不显示）
 	m_pdfView.ShowScrollBar(SB_VERT, FALSE);
 	m_pdfView.ShowScrollBar(SB_HORZ, FALSE);
-
-	// 获取系统垂直滚动条的宽度
-	m_scrollBarWidth = GetSystemMetrics(SM_CXVSCROLL);
+	m_scrollBarWidth = GetSystemMetricsForDpiCompat(SM_CXVSCROLL, m_dpi);
 
 	if (CWnd* pLegacyThumbList = GetDlgItem(IDC_THUMBNAIL_LIST))
 		pLegacyThumbList->ShowWindow(SW_HIDE);
 	if (CWnd* pPathStrip = GetDlgItem(IDC_EDIT_FILE_PATH))
 		pPathStrip->ShowWindow(SW_HIDE);
+
 	m_sidebarHeader.CreatePanel(this, IDC_SIDEBAR_HEADER);
 	m_sidebarHeader.m_onTabSelected = [this](SidebarTabMode tab)
 	{
 		SwitchSidebarTab(tab, true);
 	};
 	m_outlineTree.Create(WS_CHILD | WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES |
-		TVS_LINESATROOT | TVS_SHOWSELALWAYS, CRect(0, 0, 250, 300), this,
-		IDC_OUTLINE_TREE);
+		TVS_LINESATROOT | TVS_SHOWSELALWAYS,
+		CRect(0, 0, SidebarBaseWidth(), DpiScalePx(300)), this, IDC_OUTLINE_TREE);
 	m_thumbnailListWnd.CreatePanel(this, IDC_SIDEBAR_THUMB_LIST);
 	m_thumbnailListWnd.m_queryThumbnailFn = [this](int pageIndex, int maxW, int maxH,
 		HBITMAP& outBmp, CSize& outSize, bool renderIfMissing) -> bool
@@ -1500,97 +1206,99 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 	{
 		ShowSidebarAnnotationContextMenu(item, screenPt);
 	};
+
+	const int btnH = ToolbarBtnHeight();
+	const int titleH = TitleBarHeight();
+	const int winBtnW = WinCtrlBtnWidth();
+
 	m_searchResultsHeader.Create(_T("搜索结果"), WS_CHILD | SS_LEFT | SS_CENTERIMAGE,
-		CRect(0, 0, 280, 34), this, IDC_SEARCH_RESULTS_HEADER);
+		CRect(0, 0, DpiScalePx(280), btnH), this, IDC_SEARCH_RESULTS_HEADER);
 	m_btnCloseSearchResults.Create(_T("关闭"), WS_CHILD | BS_OWNERDRAW,
-		CRect(0, 0, 34, 34), this, IDC_BTN_CLOSE_SEARCH_RESULTS);
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_CLOSE_SEARCH_RESULTS);
 	m_searchResultsList.Create(WS_CHILD | WS_TABSTOP | WS_BORDER | LVS_REPORT |
-		LVS_SINGLESEL | LVS_SHOWSELALWAYS, CRect(0, 0, 300, 300), this,
-		IDC_SEARCH_RESULTS_LIST);
+		LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+		CRect(0, 0, DpiScalePx(300), DpiScalePx(300)), this, IDC_SEARCH_RESULTS_LIST);
 	m_searchResultsList.SetExtendedStyle(LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-	m_searchResultsList.InsertColumn(0, _T("页码"), LVCFMT_LEFT, 58);
-	m_searchResultsList.InsertColumn(1, _T("上下文"), LVCFMT_LEFT, 230);
+	m_searchResultsList.InsertColumn(0, _T("页码"), LVCFMT_LEFT, DpiScalePx(58));
+	m_searchResultsList.InsertColumn(1, _T("上下文"), LVCFMT_LEFT, DpiScalePx(230));
 	m_searchPopup.Create(_T(""), WS_CHILD | WS_CLIPSIBLINGS | WS_BORDER,
-		CRect(0, 0, 430, 54), this, IDC_SEARCH_POPUP);
+		CRect(0, 0, DpiScalePx(430), DpiScalePx(54)), this, IDC_SEARCH_POPUP);
 	m_searchMatchCount.Create(_T("0/0"), WS_CHILD | SS_CENTER | SS_CENTERIMAGE,
-		CRect(0, 0, 58, 34), this, IDC_SEARCH_MATCH_COUNT);
+		CRect(0, 0, DpiScalePx(58), btnH), this, IDC_SEARCH_MATCH_COUNT);
 	m_btnCloseSearchPopup.Create(_T("关闭"), WS_CHILD | BS_OWNERDRAW,
-		CRect(0, 0, 34, 34), this, IDC_BTN_CLOSE_SEARCH_POPUP);
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_CLOSE_SEARCH_POPUP);
 
-	// 初始化页面内联透明文字批注输入代理（接管中文输入法 IME、剪贴板与光标导航）
-	m_inlineAnnotEdit.CreateHiddenProxy(this, IDC_INLINE_ANNOT_EDIT);
-	m_inlineAnnotEdit.m_onTextOrCaretChanged = [this]()
+	// 初始化内联文字批注控制器
 	{
-		if (m_inlineAnnot.active)
+		CInlineAnnotController::HostCallbacks annotCb;
+		annotCb.getActiveDocument = [this]() { return GetActiveDocument(); };
+		annotCb.invalidateView = [this]() { InvalidateSelection(); };
+		annotCb.renderVisiblePages = [this]() { RenderVisiblePages(); };
+		annotCb.onDocumentAnnotationMutated = [this](int pageNumber)
 		{
-			m_inlineAnnot.caretVisible = true;
-			InvalidateSelection();
-		}
-	};
-	m_inlineAnnotEdit.m_onEscapePressed = [this]()
-	{
-		if (!m_inlineAnnot.active)
-			return;
-		if (m_inlineAnnot.colorPopupOpen)
+			UpdateDocumentDirtyTitle();
+			m_thumbnailListWnd.NotifyPageInvalidated(pageNumber);
+			RenderVisiblePages();
+			RefreshAnnotationsSidebar();
+		};
+		annotCb.setStatusMessage = [this](LPCTSTR msg) { SetStatusBarMessage(msg); };
+		annotCb.restoreDefaultStatus = [this]() { UpdateStatusBar(); };
+		annotCb.setCaretTimer = [this](bool enable)
 		{
-			m_inlineAnnot.colorPopupOpen = false;
-			InvalidateSelection();
-			return;
-		}
-		FinishInlineTextAnnot(false);
-	};
-	m_inlineAnnotEdit.m_onVerticalOrLineNav = [this](UINT vk, bool shift) -> bool
-	{
-		return HandleInlineAnnotKeyNav(vk, shift);
-	};
+			if (enable)
+				SetTimer(TIMER_ID_ANNOT_CARET, 530, nullptr);
+			else
+				KillTimer(TIMER_ID_ANNOT_CARET);
+		};
+		m_inlineAnnotCtrl.Initialize(this, &m_pdfView, IDC_INLINE_ANNOT_EDIT, &m_renderLock, std::move(annotCb));
+	}
 
-	// 初始化状态栏
 	m_statusBar.SetWindowText(_T("  就绪"));
 	m_statusBar.ModifyStyle(SS_TYPEMASK | WS_BORDER, SS_LEFT | SS_CENTERIMAGE, SWP_FRAMECHANGED);
 	m_statusBar.ShowWindow(SW_SHOW);
 	m_zoomStatus.Create(_T(""), WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE | WS_BORDER,
-		CRect(0, 0, 86, 25), this, IDC_STATUS_ZOOM);
+		CRect(0, 0, ZoomStatusWidth(), StatusBarHeight()), this, IDC_STATUS_ZOOM);
 
-	// MuPDF context 由每个 CPDFDocument 自己持有，主对话框只引用当前活动文档。
-
-	// 初始化工具栏
 	m_btnOpen.Create(_T("打开"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP | BS_OWNERDRAW,
-		CRect(0, 0, 72, 34), this, IDC_BTN_OPEN);
+		CRect(0, 0, DpiScalePx(72), btnH), this, IDC_BTN_OPEN);
 	m_btnZoomOut.Create(_T("-"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
-		CRect(0, 0, 34, 34), this, IDC_BTN_ZOOM_OUT);
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_ZOOM_OUT);
 	m_btnFitWidth.Create(_T("适合宽度"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
-		CRect(0, 0, 76, 34), this, IDC_BTN_FIT_WIDTH);
+		CRect(0, 0, DpiScalePx(76), btnH), this, IDC_BTN_FIT_WIDTH);
 	m_btnFitPage.Create(_T("适合页面"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
-		CRect(0, 0, 76, 34), this, IDC_BTN_FIT_PAGE);
+		CRect(0, 0, DpiScalePx(76), btnH), this, IDC_BTN_FIT_PAGE);
 	m_btnZoomIn.Create(_T("+"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
-		CRect(0, 0, 34, 34), this, IDC_BTN_ZOOM_IN);
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_ZOOM_IN);
 	m_btnPrevPage.Create(_T("上一页"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
-		CRect(0, 0, 34, 34), this, IDC_BTN_PREV);
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_PREV);
 	m_btnNextPage.Create(_T("下一页"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
-		CRect(0, 0, 34, 34), this, IDC_BTN_NEXT);
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_NEXT);
 	m_btnPrint.Create(_T("打印"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
-		CRect(0, 0, 34, 34), this, IDC_BTN_PRINT);
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_PRINT);
 	m_btnSnapshot.Create(_T("截图"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
-		CRect(0, 0, 34, 34), this, IDC_BTN_SNAPSHOT);
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_SNAPSHOT);
 	m_btnPageLayout.Create(_T("双页"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
-		CRect(0, 0, 34, 34), this, IDC_BTN_PAGE_LAYOUT);
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_PAGE_LAYOUT);
 	m_btnAnnotate.Create(_T("批注"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
-		CRect(0, 0, 34, 34), this, IDC_BTN_ANNOTATE);
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_ANNOTATE);
 	for (auto& divider : m_toolbarDividers)
+	{
 		divider.Create(_T(""), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_ETCHEDVERT,
-			CRect(0, 0, 2, 24), this);
+			CRect(0, 0, 2, DpiScalePx(24)), this);
+	}
 	m_btnMore.Create(_T("更多"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
-		CRect(0, 0, 34, 34), this, IDC_BTN_MORE);
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_MORE);
 	m_btnMinimize.Create(_T("最小化"), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-		CRect(0, 0, 46, TITLE_BAR_HEIGHT), this, IDC_BTN_MINIMIZE);
+		CRect(0, 0, winBtnW, titleH), this, IDC_BTN_MINIMIZE);
 	m_btnMaximize.Create(_T("最大化"), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-		CRect(0, 0, 46, TITLE_BAR_HEIGHT), this, IDC_BTN_MAXIMIZE);
+		CRect(0, 0, winBtnW, titleH), this, IDC_BTN_MAXIMIZE);
 	m_btnCloseWindow.Create(_T("关闭"), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-		CRect(0, 0, 46, TITLE_BAR_HEIGHT), this, IDC_BTN_CLOSE_WINDOW);
+		CRect(0, 0, winBtnW, titleH), this, IDC_BTN_CLOSE_WINDOW);
 	m_btnMinimize.SetWindowControlStyle();
 	m_btnMaximize.SetWindowControlStyle();
 	m_btnCloseWindow.SetWindowControlStyle(true);
 	InitializeToolbar();
+
 	m_editSearch.ShowWindow(SW_HIDE);
 	m_searchPopup.ShowWindow(SW_HIDE);
 	m_searchMatchCount.ShowWindow(SW_HIDE);
@@ -1599,12 +1307,7 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 	m_btnCloseSearchPopup.ShowWindow(SW_HIDE);
 	m_btnFitWidth.ShowWindow(SW_HIDE);
 	m_btnRotateLeft.ShowWindow(SW_HIDE);
-	m_statusBar.SetFont(&m_buttonFont);
-	m_zoomStatus.SetFont(&m_buttonFont);
-	m_outlineTree.SetFont(&m_buttonFont);
-	m_searchResultsHeader.SetFont(&m_buttonFont);
-	m_searchResultsList.SetFont(&m_buttonFont);
-	m_searchMatchCount.SetFont(&m_buttonFont);
+
 	m_btnCloseSearchPopup.SetIconGlyph(0xE8BB);
 	m_btnCloseSearchPopup.SetToolTipText(_T("关闭查询"));
 	m_btnCloseSearchPopup.SetColors(RGB(255, 255, 255), RGB(232, 241, 252), RGB(211, 229, 250));
@@ -1614,20 +1317,15 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 
 	m_btnOutline.SetWindowText(_T("侧栏"));
 
-	// 初始化标签页控件
 	InitializeTabControl();
+	RebuildDpiResources();
 
-	// 设置对话框为可接收键盘消息的窗口
 	SetFocus();
-
-	// 启用拖放文件功能
 	DragAcceptFiles(TRUE);
+	SetTimer(TIMER_ID_INACTIVE_CACHE_TRIM, INACTIVE_CHECK_INTERVAL_MS, nullptr);
 
-	// 窗口显示后再恢复上次的标签页和命令行文件。
 	PostMessage(WM_USER + 101, 0, 0);
 
-
-	// 工具栏图标采用无边框常态，交互时显示浅蓝反馈。
 	const COLORREF normal = RGB(255, 255, 255);
 	const COLORREF hover = RGB(232, 241, 252);
 	const COLORREF pressed = RGB(211, 229, 250);
@@ -1657,33 +1355,38 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 	m_btnPrevMatch.SetColors(normal, hover, pressed);
 	m_btnNextMatch.SetColors(normal, hover, pressed);
 
-	// 深色文字保持清晰对比度。
-	m_btnFirst.SetTextColor     (RGB(32, 33, 36));
+	m_btnFirst.SetTextColor(RGB(32, 33, 36));
 	m_btnOpen.SetTextColor(RGB(26, 45, 65));
-	m_btnLast.SetTextColor      (RGB(32, 33, 36));
+	m_btnLast.SetTextColor(RGB(32, 33, 36));
 	m_btnFullscreen.SetTextColor(RGB(32, 33, 36));
 	m_btnRotateLeft.SetTextColor(RGB(32, 33, 36));
 	m_btnRotateRight.SetTextColor(RGB(32, 33, 36));
-	m_btnEdit.SetTextColor      (RGB(32, 33, 36));
-	m_btnSnapshot.SetTextColor  (RGB(32, 33, 36));
+	m_btnEdit.SetTextColor(RGB(32, 33, 36));
+	m_btnSnapshot.SetTextColor(RGB(32, 33, 36));
 	m_btnPageLayout.SetTextColor(RGB(32, 33, 36));
-	m_btnAnnotate.SetTextColor  (RGB(32, 33, 36));
-	m_btnFind.SetTextColor      (RGB(32, 33, 36));
-	m_btnPrevMatch.SetTextColor (RGB(32, 33, 36));
-	m_btnNextMatch.SetTextColor (RGB(32, 33, 36));
+	m_btnAnnotate.SetTextColor(RGB(32, 33, 36));
+	m_btnFind.SetTextColor(RGB(32, 33, 36));
+	m_btnPrevMatch.SetTextColor(RGB(32, 33, 36));
+	m_btnNextMatch.SetTextColor(RGB(32, 33, 36));
 
-	// ===== 颜色配置结束 =====
-	const int savedMode = AfxGetApp()->GetProfileInt(_T("Appearance"), _T("ReadingMode"), 0);
-	ApplyReadingMode(savedMode >= READING_NORMAL && savedMode <= READING_EYE ?
+	const int savedMode = static_cast<int>(AfxGetApp()->GetProfileInt(_T("Appearance"), _T("ReadingMode"), 0));
+	ApplyReadingMode(savedMode >= READING_NORMAL && savedMode <= READING_DARK_SOFT ?
 		static_cast<ReadingMode>(savedMode) : READING_NORMAL);
 	RestoreWindowPlacementState();
+
+	const UINT postPlacementDpi = GetDpiForHwnd(GetSafeHwnd());
+	if (postPlacementDpi != m_dpi)
+	{
+		m_dpi = postPlacementDpi;
+		RebuildDpiResources();
+	}
+
 	CRect clientRect;
 	GetClientRect(&clientRect);
-	// OnSize 的基类处理依赖当前消息；初始化结束后再发送真正的 WM_SIZE。
 	PostMessage(WM_SIZE, IsZoomed() ? SIZE_MAXIMIZED : SIZE_RESTORED,
 		MAKELPARAM(clientRect.Width(), clientRect.Height()));
-	return TRUE;  // 除非将焦点设置到控件，否则返回 TRUE
-} 
+	return TRUE;
+}
 
 void CXiaoGongPDFDlg::OnSysCommand(UINT nID, LPARAM lParam)
 {
@@ -1695,87 +1398,87 @@ void CXiaoGongPDFDlg::OnPaint()
 	if (IsIconic())
 	{
 		CPaintDC dc(this);
-
 		SendMessage(WM_ICONERASEBKGND, reinterpret_cast<WPARAM>(dc.GetSafeHdc()), 0);
-
-		int cxIcon = GetSystemMetrics(SM_CXICON);
-		int cyIcon = GetSystemMetrics(SM_CYICON);
+		int cxIcon = GetSystemMetricsForDpiCompat(SM_CXICON, m_dpi);
+		int cyIcon = GetSystemMetricsForDpiCompat(SM_CYICON, m_dpi);
 		CRect rect;
 		GetClientRect(&rect);
 		int x = (rect.Width() - cxIcon + 1) / 2;
 		int y = (rect.Height() - cyIcon + 1) / 2;
-
 		dc.DrawIcon(x, y, m_hIcon);
 	}
 	else
 	{
 		CDialogEx::OnPaint();
+		const bool dark = IsDarkReadingMode(m_readingMode);
+		const int titleH = TitleBarHeight();
+		const int iconAreaW = TitleIconAreaWidth();
+		const int iconSz = TitleIconSize();
 
-		CDC* pTitleDC = GetDC();
-		if (pTitleDC)
+		if (!m_isFullscreen)
 		{
-			// 填充左上角应用图标区域背景并居中绘制放大后的高清图标
-			pTitleDC->FillSolidRect(0, 0, TITLE_ICON_AREA_WIDTH, TITLE_BAR_HEIGHT,
-				m_readingMode == READING_NIGHT ? RGB(36, 39, 43) : RGB(230, 238, 253));
-			::DrawIconEx(pTitleDC->GetSafeHdc(),
-				(TITLE_ICON_AREA_WIDTH - TITLE_ICON_SIZE) / 2,
-				(TITLE_BAR_HEIGHT - TITLE_ICON_SIZE) / 2,
-				m_hTitleIcon ? m_hTitleIcon : m_hIcon,
-				TITLE_ICON_SIZE, TITLE_ICON_SIZE, 0, nullptr, DI_NORMAL);
-			ReleaseDC(pTitleDC);
-		}
-
-		// 在工具栏底部绘制 1px 分隔线
-		if (m_toolbar.GetSafeHwnd())
-		{
-			CRect toolbarRect;
-			m_toolbar.GetWindowRect(&toolbarRect);
-			ScreenToClient(&toolbarRect);
-
-			CDC* pDC = GetDC();
-			if (pDC)
+			CDC* pTitleDC = GetDC();
+			if (pTitleDC)
 			{
-				CPen pen(PS_SOLID, 1, m_readingMode == READING_NIGHT ?
-					RGB(65, 68, 72) : RGB(212, 224, 246));
-				CPen* pOldPen = pDC->SelectObject(&pen);
-				pDC->MoveTo(toolbarRect.left,  toolbarRect.bottom);
-				pDC->LineTo(toolbarRect.right, toolbarRect.bottom);
-				pDC->SelectObject(pOldPen);
-				ReleaseDC(pDC);
+				pTitleDC->FillSolidRect(0, 0, iconAreaW, titleH,
+					dark ? RGB(36, 39, 43) : RGB(230, 238, 253));
+				::DrawIconEx(pTitleDC->GetSafeHdc(),
+					(iconAreaW - iconSz) / 2,
+					(titleH - iconSz) / 2,
+					m_hTitleIcon ? m_hTitleIcon : m_hIcon,
+					iconSz, iconSz, 0, nullptr, DI_NORMAL);
+				ReleaseDC(pTitleDC);
+			}
+
+			if (m_toolbar.GetSafeHwnd())
+			{
+				CRect toolbarRect;
+				m_toolbar.GetWindowRect(&toolbarRect);
+				ScreenToClient(&toolbarRect);
+
+				CDC* pDC = GetDC();
+				if (pDC)
+				{
+					CPen pen(PS_SOLID, 1, dark ? RGB(65, 68, 72) : RGB(212, 224, 246));
+					CPen* pOldPen = pDC->SelectObject(&pen);
+					pDC->MoveTo(toolbarRect.left, toolbarRect.bottom);
+					pDC->LineTo(toolbarRect.right, toolbarRect.bottom);
+					pDC->SelectObject(pOldPen);
+					ReleaseDC(pDC);
+				}
 			}
 		}
 	}
 }
 
-// ★★★ 拦截背景擦除消息，防止窗口调整大小时的闪烁（高刷新率显示器优化）
 BOOL CXiaoGongPDFDlg::OnEraseBkgnd(CDC* pDC)
 {
-	// 不完全跳过背景擦除，而是用系统对话框背景色填充
-	// 这样可以避免黑色区域，同时仍然减少闪烁
 	CRect rect;
 	GetClientRect(&rect);
+	const bool dark = IsDarkReadingMode(m_readingMode);
+	const int titleH = TitleBarHeight();
+	const int toolbarH = ToolbarHeight();
 
 	CBrush brush(ViewBgColor());
 	pDC->FillRect(&rect, &brush);
-	pDC->FillSolidRect(0, 0, rect.Width(), TITLE_BAR_HEIGHT,
-		m_readingMode == READING_NIGHT ? RGB(36, 39, 43) : RGB(230, 238, 253));
 	if (!m_isFullscreen)
 	{
-		pDC->FillSolidRect(0, TITLE_BAR_HEIGHT, rect.Width(), 52,
-			m_readingMode == READING_NIGHT ? RGB(39, 43, 47) : RGB(255, 255, 255));
+		pDC->FillSolidRect(0, 0, rect.Width(), titleH,
+			dark ? RGB(36, 39, 43) : RGB(230, 238, 253));
+		pDC->FillSolidRect(0, titleH, rect.Width(), toolbarH,
+			dark ? RGB(39, 43, 47) : RGB(255, 255, 255));
 	}
 
-	return TRUE;  // 返回TRUE表示我们已经处理了背景擦除
+	return TRUE;
 }
 
 HBRUSH CXiaoGongPDFDlg::OnCtlColor(CDC* pDC, CWnd* pWnd, UINT nCtlColor)
 {
 	HBRUSH hbr = CDialogEx::OnCtlColor(pDC, pWnd, nCtlColor);
-	const bool dark = m_readingMode == READING_NIGHT;
+	const bool dark = IsDarkReadingMode(m_readingMode);
 	const COLORREF toolbar = dark ? RGB(39, 43, 47) : RGB(255, 255, 255);
 	const COLORREF text = dark ? RGB(226, 231, 235) : RGB(32, 33, 36);
 
-	// 标签区与工具栏分别使用柔和灰色和白色。
 	if (pWnd->GetSafeHwnd() == m_tabCtrl.GetSafeHwnd())
 	{
 		pDC->SetBkColor(dark ? RGB(36, 39, 43) : RGB(230, 238, 253));
@@ -1783,7 +1486,7 @@ HBRUSH CXiaoGongPDFDlg::OnCtlColor(CDC* pDC, CWnd* pWnd, UINT nCtlColor)
 	}
 	if (pWnd->GetSafeHwnd() == m_pdfScrollCorner.GetSafeHwnd())
 	{
-		pDC->SetBkColor(dark ? RGB(39, 43, 47) : RGB(255, 255, 255));
+		pDC->SetBkColor(toolbar);
 		return m_toolbarBrush;
 	}
 	if (pWnd->GetSafeHwnd() == m_statusBar.GetSafeHwnd() ||
@@ -1810,7 +1513,6 @@ HBRUSH CXiaoGongPDFDlg::OnCtlColor(CDC* pDC, CWnd* pWnd, UINT nCtlColor)
 		pDC->SetTextColor(text);
 		return m_toolbarBrush;
 	}
-	// 工具栏背景：白色（Chrome/Edge 风格）
 	if (pWnd->GetSafeHwnd() == m_toolbar.GetSafeHwnd())
 	{
 		pDC->SetBkColor(toolbar);
@@ -1823,7 +1525,6 @@ HBRUSH CXiaoGongPDFDlg::OnCtlColor(CDC* pDC, CWnd* pWnd, UINT nCtlColor)
 		return m_toolbarBrush;
 	}
 
-	// 工具栏内的编辑框（页码输入、搜索框）
 	if (nCtlColor == CTLCOLOR_EDIT &&
 		(pWnd->GetSafeHwnd() == m_editCurrent.GetSafeHwnd() ||
 		 pWnd->GetSafeHwnd() == m_editSearch.GetSafeHwnd()))
@@ -1850,29 +1551,40 @@ HCURSOR CXiaoGongPDFDlg::OnQueryDragIcon()
 // ============================================================================
 bool CXiaoGongPDFDlg::CaptureCurrentReadingHistoryEntry(ReadingHistoryEntry& outEntry) const
 {
-	if (!m_doc || m_totalPages <= 0 || m_currentPage < 0 || m_currentPage >= m_totalPages)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen())
 		return false;
 
-	outEntry = ReadingHistoryEntry{};
-	outEntry.pageNumber = m_currentPage;
-	outEntry.rawScrollY = max(0, m_scrollPosition);
-	outEntry.rawScrollX = max(0, m_scrollPositionH);
-	outEntry.capturedScale = m_uniformScale;
+	const int totalPages = pDoc->GetTotalPages();
+	const int curPage = pDoc->GetCurrentPage();
+	if (totalPages <= 0 || curPage < 0 || curPage >= totalPages)
+		return false;
 
-	if (m_currentPage < static_cast<int>(m_pageRowTops.size()) &&
-		m_currentPage < static_cast<int>(m_pageRowHeights.size()) &&
-		m_pageRowHeights[m_currentPage] > 0)
+	const int scrollY = pDoc->GetScrollPosition();
+	const int scrollX = pDoc->GetHorizontalScrollPosition();
+	outEntry = ReadingHistoryEntry{};
+	outEntry.pageNumber = curPage;
+	outEntry.rawScrollY = max(0, scrollY);
+	outEntry.rawScrollX = max(0, scrollX);
+	outEntry.capturedScale = pDoc->GetUniformScale();
+
+	const auto& rowTops = m_layoutEngine.GetPageRowTops();
+	const auto& rowHeights = m_layoutEngine.GetPageRowHeights();
+	if (curPage < static_cast<int>(rowTops.size()) &&
+		curPage < static_cast<int>(rowHeights.size()) &&
+		rowHeights[curPage] > 0)
 	{
-		const int rowTop = m_pageRowTops[m_currentPage];
-		const int rowHeight = m_pageRowHeights[m_currentPage];
-		outEntry.pageOffsetRatioY = static_cast<float>(m_scrollPosition - rowTop) /
+		const int rowTop = rowTops[curPage];
+		const int rowHeight = rowHeights[curPage];
+		outEntry.pageOffsetRatioY = static_cast<float>(scrollY - rowTop) /
 			static_cast<float>(rowHeight);
 	}
 
-	if (m_totalScrollWidth > 0)
+	const int totalScrollW = m_layoutEngine.GetTotalScrollWidth();
+	if (totalScrollW > 0)
 	{
-		outEntry.pageOffsetRatioX = static_cast<float>(m_scrollPositionH) /
-			static_cast<float>(m_totalScrollWidth);
+		outEntry.pageOffsetRatioX = static_cast<float>(scrollX) /
+			static_cast<float>(totalScrollW);
 	}
 	return true;
 }
@@ -1883,11 +1595,11 @@ void CXiaoGongPDFDlg::CommitNavigationHistoryIfMoved(
 	if (m_isRestoringNavHistory)
 		return;
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc || beforeEntry.pageNumber < 0)
+	if (!pDoc || !pDoc->IsOpen() || beforeEntry.pageNumber < 0)
 		return;
 
-	if (m_currentPage != beforeEntry.pageNumber ||
-		abs(m_scrollPosition - beforeEntry.rawScrollY) >= minPixelDelta)
+	if (pDoc->GetCurrentPage() != beforeEntry.pageNumber ||
+		abs(pDoc->GetScrollPosition() - beforeEntry.rawScrollY) >= DpiScalePx(minPixelDelta))
 	{
 		pDoc->PushNavigationPoint(beforeEntry);
 	}
@@ -1895,68 +1607,76 @@ void CXiaoGongPDFDlg::CommitNavigationHistoryIfMoved(
 
 bool CXiaoGongPDFDlg::ApplyReadingHistoryEntry(const ReadingHistoryEntry& entry)
 {
-	if (!m_doc || m_totalPages <= 0 || m_pageYPositions.empty())
+	CPDFDocument* pDoc = GetActiveDocument();
+	const auto& pageYPositions = m_layoutEngine.GetPageYPositions();
+	const auto& pageHeights = m_layoutEngine.GetPageHeights();
+	const auto& rowTops = m_layoutEngine.GetPageRowTops();
+	const auto& rowHeights = m_layoutEngine.GetPageRowHeights();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0 || pageYPositions.empty())
 		return false;
 
 	FinishInlineTextAnnot(false);
 	ClearActiveCaptureRect();
 
-	const int targetPage = max(0, min(entry.pageNumber, m_totalPages - 1));
+	const int totalPages = pDoc->GetTotalPages();
+	const int targetPage = max(0, min(entry.pageNumber, totalPages - 1));
 	m_isRestoringNavHistory = true;
-	m_currentPage = targetPage;
+	pDoc->SetCurrentPage(targetPage);
 
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
 	const int viewH = max(1, viewRect.Height());
 	const int viewW = max(1, viewRect.Width());
-	const int maxScrollV = max(0, m_totalScrollHeight - viewH);
+	const int maxScrollV = max(0, m_layoutEngine.GetTotalScrollHeight() - viewH);
+	const float uniformScale = pDoc->GetUniformScale();
 
 	int targetScrollY = entry.rawScrollY;
-	if (entry.capturedScale <= 0.0f || fabs(m_uniformScale - entry.capturedScale) >= 0.0005f)
+	if (entry.capturedScale <= 0.0f || fabs(uniformScale - entry.capturedScale) >= 0.0005f)
 	{
-		if (targetPage < static_cast<int>(m_pageRowTops.size()) &&
-			targetPage < static_cast<int>(m_pageRowHeights.size()))
+		if (targetPage < static_cast<int>(rowTops.size()) &&
+			targetPage < static_cast<int>(rowHeights.size()))
 		{
-			const int rowTop = m_pageRowTops[targetPage];
-			const int rowHeight = m_pageRowHeights[targetPage];
-			targetScrollY = rowTop + static_cast<int>(std::round(entry.pageOffsetRatioY * rowHeight));
+			targetScrollY = rowTops[targetPage] +
+				static_cast<int>(std::round(entry.pageOffsetRatioY * rowHeights[targetPage]));
 		}
-		else if (targetPage < static_cast<int>(m_pageYPositions.size()))
+		else if (targetPage < static_cast<int>(pageYPositions.size()))
 		{
-			targetScrollY = m_pageYPositions[targetPage];
+			targetScrollY = pageYPositions[targetPage];
 		}
 	}
-	m_scrollPosition = max(0, min(targetScrollY, maxScrollV));
+	pDoc->SetScrollPosition(max(0, min(targetScrollY, maxScrollV)));
 
 	const int horizContentWidth = GetVisibleHorizontalContentWidth(viewH);
 	const int maxScrollH = max(0, horizContentWidth - viewW);
 	if (maxScrollH > 0)
 	{
 		int targetScrollX = entry.rawScrollX;
-		if (entry.capturedScale <= 0.0f || fabs(m_uniformScale - entry.capturedScale) >= 0.0005f)
+		if (entry.capturedScale <= 0.0f || fabs(uniformScale - entry.capturedScale) >= 0.0005f)
 		{
-			targetScrollX = static_cast<int>(std::round(entry.pageOffsetRatioX * m_totalScrollWidth));
+			targetScrollX = static_cast<int>(std::round(
+				entry.pageOffsetRatioX * m_layoutEngine.GetTotalScrollWidth()));
 		}
-		m_scrollPositionH = max(0, min(targetScrollX, maxScrollH));
+		pDoc->SetHorizontalScrollPosition(max(0, min(targetScrollX, maxScrollH)));
 	}
 	else
 	{
-		m_scrollPositionH = 0;
+		pDoc->SetHorizontalScrollPosition(0);
 	}
 	m_panOffset = CPoint(0, 0);
 
 	UpdateScrollBar();
 	RenderVisiblePages();
-	if (targetPage < static_cast<int>(m_pageYPositions.size()) &&
-		targetPage < static_cast<int>(m_pageHeights.size()))
+	if (targetPage < static_cast<int>(pageYPositions.size()) &&
+		targetPage < static_cast<int>(pageHeights.size()))
 	{
-		const int pTop = m_pageYPositions[targetPage];
-		const int pBottom = pTop + m_pageHeights[targetPage];
-		if (pBottom >= m_scrollPosition && pTop <= m_scrollPosition + viewH)
-			m_currentPage = targetPage;
+		const int pTop = pageYPositions[targetPage];
+		const int pBottom = pTop + pageHeights[targetPage];
+		const int curScrollY = pDoc->GetScrollPosition();
+		if (pBottom >= curScrollY && pTop <= curScrollY + viewH)
+			pDoc->SetCurrentPage(targetPage);
 	}
 	UpdatePageControls();
-	m_thumbnailListWnd.SetCurrentPage(m_currentPage, true);
+	m_thumbnailListWnd.SetCurrentPage(pDoc->GetCurrentPage(), true);
 	m_isRestoringNavHistory = false;
 	return true;
 }
@@ -1965,7 +1685,7 @@ bool CXiaoGongPDFDlg::NavigateReadingHistoryBack()
 {
 	CPDFDocument* pDoc = GetActiveDocument();
 	ReadingHistoryEntry currentEntry;
-	if (!pDoc || !m_doc || !CaptureCurrentReadingHistoryEntry(currentEntry))
+	if (!pDoc || !pDoc->IsOpen() || !CaptureCurrentReadingHistoryEntry(currentEntry))
 		return false;
 
 	ReadingHistoryEntry targetEntry;
@@ -1979,7 +1699,7 @@ bool CXiaoGongPDFDlg::NavigateReadingHistoryBack()
 		return false;
 
 	CString tip;
-	tip.Format(_T("已返回上一阅读位置（第 %d 页）"), m_currentPage + 1);
+	tip.Format(_T("已返回上一阅读位置（第 %d 页）"), pDoc->GetCurrentPage() + 1);
 	SetStatusBarMessage(tip);
 	return true;
 }
@@ -1988,7 +1708,7 @@ bool CXiaoGongPDFDlg::NavigateReadingHistoryForward()
 {
 	CPDFDocument* pDoc = GetActiveDocument();
 	ReadingHistoryEntry currentEntry;
-	if (!pDoc || !m_doc || !CaptureCurrentReadingHistoryEntry(currentEntry))
+	if (!pDoc || !pDoc->IsOpen() || !CaptureCurrentReadingHistoryEntry(currentEntry))
 		return false;
 
 	ReadingHistoryEntry targetEntry;
@@ -2002,14 +1722,14 @@ bool CXiaoGongPDFDlg::NavigateReadingHistoryForward()
 		return false;
 
 	CString tip;
-	tip.Format(_T("已前进到下一阅读位置（第 %d 页）"), m_currentPage + 1);
+	tip.Format(_T("已前进到下一阅读位置（第 %d 页）"), pDoc->GetCurrentPage() + 1);
 	SetStatusBarMessage(tip);
 	return true;
 }
 
 LRESULT CXiaoGongPDFDlg::OnAppCommandMsg(WPARAM wParam, LPARAM lParam)
 {
-	if (m_doc && m_totalPages > 0 && !IsEditControlFocused() && !m_inlineAnnot.active)
+	if (HasActiveOpenDocument() && !IsEditControlFocused() && !m_inlineAnnotCtrl.IsActive())
 	{
 		const short cmd = GET_APPCOMMAND_LPARAM(lParam);
 		if (cmd == APPCOMMAND_BROWSER_BACKWARD)
@@ -2028,43 +1748,38 @@ LRESULT CXiaoGongPDFDlg::OnAppCommandMsg(WPARAM wParam, LPARAM lParam)
 
 void CXiaoGongPDFDlg::GoToPage(int pageNumber, bool recordHistory)
 {
-	// 验证页码范围
-	if (pageNumber < 0 || pageNumber >= m_totalPages)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pageNumber < 0 || pageNumber >= pDoc->GetTotalPages())
 		return;
 
 	ReadingHistoryEntry beforeEntry;
 	const bool hadBefore = recordHistory && CaptureCurrentReadingHistoryEntry(beforeEntry);
 
 	ClearActiveCaptureRect();
-	m_currentPage = pageNumber;
+	pDoc->SetCurrentPage(pageNumber);
 
-	// 滚动到目标页面所在排版行的顶部
-	if (!m_pageYPositions.empty() && pageNumber < (int)m_pageYPositions.size())
+	const auto& pageYPositions = m_layoutEngine.GetPageYPositions();
+	const auto& rowTops = m_layoutEngine.GetPageRowTops();
+	if (!pageYPositions.empty() && pageNumber < static_cast<int>(pageYPositions.size()))
 	{
-		const int rowTop = (pageNumber < (int)m_pageRowTops.size()) ?
-			m_pageRowTops[pageNumber] : m_pageYPositions[pageNumber];
-		m_scrollPosition = rowTop;
-
-		// 限制滚动范围
+		const int rowTop = (pageNumber < static_cast<int>(rowTops.size())) ?
+			rowTops[pageNumber] : pageYPositions[pageNumber];
 		CRect viewRect;
 		m_pdfView.GetClientRect(&viewRect);
-		int maxScroll = m_totalScrollHeight - viewRect.Height();
-		if (maxScroll < 0) maxScroll = 0;
-		if (m_scrollPosition > maxScroll) m_scrollPosition = maxScroll;
+		const int maxScroll = max(0, m_layoutEngine.GetTotalScrollHeight() - viewRect.Height());
+		pDoc->SetScrollPosition(max(0, min(rowTop, maxScroll)));
 
-		// 更新滚动条和显示
 		UpdateScrollBar();
 		RenderVisiblePages();
 		UpdatePageControls();
 	}
-	m_thumbnailListWnd.SetCurrentPage(m_currentPage, true);
+	m_thumbnailListWnd.SetCurrentPage(pDoc->GetCurrentPage(), true);
 
 	if (hadBefore)
 		CommitNavigationHistoryIfMoved(beforeEntry);
 }
 
-// 逐个恢复标签页，等待每次后台加载完成后继续。
-LRESULT CXiaoGongPDFDlg::OnOpenInitialFile(WPARAM wParam, LPARAM lParam)
+LRESULT CXiaoGongPDFDlg::OnOpenInitialFile(WPARAM, LPARAM)
 {
 	if (!m_sessionRestoreStarted)
 	{
@@ -2075,22 +1790,13 @@ LRESULT CXiaoGongPDFDlg::OnOpenInitialFile(WPARAM wParam, LPARAM lParam)
 	return 0;
 }
 
-// 定时器消息处理函数
 void CXiaoGongPDFDlg::OnTimer(UINT_PTR nIDEvent)
 {
 	if (nIDEvent == TIMER_ID_RESIZE_DEBOUNCE)
 	{
 		KillTimer(TIMER_ID_RESIZE_DEBOUNCE);
-
-#ifdef _DEBUG
-		TRACE(_T("OnTimer: 执行窗口大小变化后的重渲染（防抖定时器触发，cx=%d, cy=%d）\n"),
-			m_pendingResizeCx, m_pendingResizeCy);
-#endif
-
-		if (m_doc && m_currentPage >= 0)
-		{
+		if (HasActiveOpenDocument())
 			PerformResizeRender();
-		}
 		return;
 	}
 	if (nIDEvent == TIMER_ID_PAGE_PREFETCH)
@@ -2101,13 +1807,17 @@ void CXiaoGongPDFDlg::OnTimer(UINT_PTR nIDEvent)
 	}
 	if (nIDEvent == TIMER_ID_ANNOT_CARET)
 	{
-		if (!m_inlineAnnot.active || !m_doc)
+		if (!m_inlineAnnotCtrl.IsVisible(GetActiveDocument()))
 		{
 			KillTimer(TIMER_ID_ANNOT_CARET);
 			return;
 		}
-		m_inlineAnnot.caretVisible = !m_inlineAnnot.caretVisible;
-		InvalidateSelection();
+		m_inlineAnnotCtrl.ToggleCaretBlink();
+		return;
+	}
+	if (nIDEvent == TIMER_ID_INACTIVE_CACHE_TRIM)
+	{
+		TrimIdleInactiveDocuments();
 		return;
 	}
 
@@ -2116,19 +1826,21 @@ void CXiaoGongPDFDlg::OnTimer(UINT_PTR nIDEvent)
 
 void CXiaoGongPDFDlg::PerformResizeRender()
 {
-	if (!m_doc || m_currentPage < 0)
-	{
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetCurrentPage() < 0)
 		return;
-	}
 
 	ClearActiveCaptureRect();
 
-	const bool recalcScale = (m_zoomMode == ZOOM_FIT_WIDTH || m_zoomMode == ZOOM_FIT_PAGE);
-	const float scrollRatio = (recalcScale && m_totalScrollHeight > 0) ?
-		static_cast<float>(m_scrollPosition) / m_totalScrollHeight : -1.0f;
+	const ZoomMode zMode = pDoc->GetZoomMode();
+	const bool recalcScale = (zMode == ZOOM_FIT_WIDTH || zMode == ZOOM_FIT_PAGE);
+	const int prevTotalH = m_layoutEngine.GetTotalScrollHeight();
+	const float scrollRatio = (recalcScale && prevTotalH > 0) ?
+		static_cast<float>(pDoc->GetScrollPosition()) / prevTotalH : -1.0f;
 	CalculatePagePositions(recalcScale);
-	if (scrollRatio >= 0.0f && m_totalScrollHeight > 0)
-		m_scrollPosition = static_cast<int>(scrollRatio * m_totalScrollHeight);
+	const int nextTotalH = m_layoutEngine.GetTotalScrollHeight();
+	if (scrollRatio >= 0.0f && nextTotalH > 0)
+		pDoc->SetScrollPosition(static_cast<int>(scrollRatio * nextTotalH));
 	UpdateScrollBar();
 	RenderVisiblePages();
 
@@ -2141,17 +1853,18 @@ void CXiaoGongPDFDlg::layoutToolbar(int cx)
 	if (!m_toolbar.GetSafeHwnd() || !m_btnOpen.GetSafeHwnd() || cx <= 0)
 		return;
 
-	const int TOOLBAR_HEIGHT = 52;
-	const int TAB_HEIGHT = TITLE_BAR_HEIGHT;
-	const int BTN_HEIGHT = 34;
+	auto S = [this](int px) { return DpiScalePx(px); };
+
+	const int TOOLBAR_HEIGHT = ToolbarHeight();
+	const int TAB_HEIGHT = TitleBarHeight();
+	const int BTN_HEIGHT = ToolbarBtnHeight();
 	const int btnY = TAB_HEIGHT + (TOOLBAR_HEIGHT - BTN_HEIGHT) / 2;
 
 	m_toolbar.MoveWindow(0, TAB_HEIGHT, cx, TOOLBAR_HEIGHT);
 
-	// 测量字体度量与总页数文本宽度，动态适配多位数页码并使输入框内数字垂直居中
-	int textHeight = 20;
-	int digitSampleWidth = 18;
-	int totalTextWidth = 28;
+	int textHeight = S(20);
+	int digitSampleWidth = S(18);
+	int totalTextWidth = S(28);
 	{
 		CClientDC dc(this);
 		CFont* pOldFont = m_buttonFont.GetSafeHandle() ? dc.SelectObject(&m_buttonFont) : nullptr;
@@ -2160,7 +1873,8 @@ void CXiaoGongPDFDlg::layoutToolbar(int cx)
 		if (dc.GetTextMetrics(&tm) && tm.tmHeight > 0)
 			textHeight = tm.tmHeight;
 
-		int maxPages = max(1, m_totalPages);
+		const CPDFDocument* pDoc = GetActiveDocument();
+		int maxPages = max(1, pDoc ? pDoc->GetTotalPages() : 1);
 		int digits = 0;
 		while (maxPages > 0)
 		{
@@ -2182,49 +1896,56 @@ void CXiaoGongPDFDlg::layoutToolbar(int cx)
 
 	const DWORD editExStyle = m_editCurrent.GetSafeHwnd() ? m_editCurrent.GetExStyle() : 0;
 	const int borderX = (editExStyle & WS_EX_CLIENTEDGE) ?
-		2 * GetSystemMetrics(SM_CXEDGE) : 2 * GetSystemMetrics(SM_CXBORDER);
+		2 * GetSystemMetricsForDpiCompat(SM_CXEDGE, m_dpi) :
+		2 * GetSystemMetricsForDpiCompat(SM_CXBORDER, m_dpi);
 	const int borderY = (editExStyle & WS_EX_CLIENTEDGE) ?
-		2 * GetSystemMetrics(SM_CYEDGE) : 2 * GetSystemMetrics(SM_CYBORDER);
-	const int editHeight = min(BTN_HEIGHT, max(24, textHeight + borderY + 2));
+		2 * GetSystemMetricsForDpiCompat(SM_CYEDGE, m_dpi) :
+		2 * GetSystemMetricsForDpiCompat(SM_CYBORDER, m_dpi);
+	const int editHeight = min(BTN_HEIGHT, max(S(24), textHeight + borderY + S(2)));
 	const int editY = btnY + (BTN_HEIGHT - editHeight) / 2;
 
-	// 先评估标准尺寸下左右两侧是否能完整容纳全部按钮；若不能则切换为紧凑尺寸并按优先级隐藏
-	const int normPageWidth = max(42, digitSampleWidth + borderX + 12);
-	const int normTotalWidth = max(40, totalTextWidth + 8);
-	const int normInnerGap = 6;
-	const int normCenterWidth = 2 * 34 + 2 * 5 + normPageWidth + normInnerGap + normTotalWidth;
+	const int normPageWidth = max(S(42), digitSampleWidth + borderX + S(12));
+	const int normTotalWidth = max(S(40), totalTextWidth + S(8));
+	const int normInnerGap = S(6);
+	const int normIconW = S(34);
+	const int normBtnGap = S(5);
+	const int normGroupGap = S(14);
+	const int normSideMargin = S(16);
+	const int normCenterWidth = 2 * normIconW + 2 * normBtnGap + normPageWidth + normInnerGap + normTotalWidth;
 	const int normCenterLeft = (cx - normCenterWidth) / 2;
 	const int normCenterRight = normCenterLeft + normCenterWidth;
-	const int normLeftBudget = normCenterLeft - 16 - 16;
-	const int normRightBudget = (cx - 16) - (normCenterRight + 16);
-	const int normFullLeftWidth = 3 * 82 + 2 * 14;
-	const int normFullRightWidth = (34 + 5 + 34 + 5 + 68) + 14 + 34 + 14 + 34 + 14 + 34 +
-		14 + 34 + 14 + 34 + 14 + 34 + 14 + (34 + 5 + 34) + 14 + 34 + 14 + 76;
+	const int normLeftBudget = normCenterLeft - normSideMargin - normSideMargin;
+	const int normRightBudget = (cx - normSideMargin) - (normCenterRight + normSideMargin);
+	const int normFullLeftWidth = 3 * S(82) + 2 * normGroupGap;
+	const int normFullRightWidth = (normIconW + normBtnGap + normIconW + normBtnGap + S(68)) +
+		normGroupGap + normIconW + normGroupGap + normIconW + normGroupGap + normIconW +
+		normGroupGap + normIconW + normGroupGap + normIconW + normGroupGap + normIconW +
+		normGroupGap + (normIconW + normBtnGap + normIconW) + normGroupGap + normIconW +
+		normGroupGap + S(76);
 	const bool compact = (normLeftBudget < normFullLeftWidth || normRightBudget < normFullRightWidth);
 
-	const int sideMargin = compact ? 12 : 16;
-	const int minCenterGap = compact ? 12 : 16;
-	const int iconWidth = compact ? 30 : 34;
-	const int gap = compact ? 4 : 5;
-	const int actionTextWidth = compact ? 72 : 82;
-	const int fitWidth = compact ? 58 : 68;
-	const int moreTextWidth = compact ? 68 : 76;
-	const int pageWidth = compact ? max(38, digitSampleWidth + borderX + 10) : normPageWidth;
-	const int totalWidth = compact ? max(36, totalTextWidth + 6) : normTotalWidth;
-	const int innerPageGap = compact ? 4 : normInnerGap;
+	const int sideMargin = S(compact ? 12 : 16);
+	const int minCenterGap = S(compact ? 12 : 16);
+	const int iconWidth = S(compact ? 30 : 34);
+	const int gap = S(compact ? 4 : 5);
+	const int actionTextWidth = S(compact ? 72 : 82);
+	const int fitWidth = S(compact ? 58 : 68);
+	const int moreTextWidth = S(compact ? 68 : 76);
+	const int pageWidth = compact ? max(S(38), digitSampleWidth + borderX + S(10)) : normPageWidth;
+	const int totalWidth = compact ? max(S(36), totalTextWidth + S(6)) : normTotalWidth;
+	const int innerPageGap = compact ? S(4) : normInnerGap;
 
-	int groupGap = compact ? 8 : 14;
+	int groupGap = S(compact ? 8 : 14);
 	if (!compact && normRightBudget > normFullRightWidth)
 	{
-		groupGap = min(24, 14 + (normRightBudget - normFullRightWidth) / 12);
+		groupGap = min(S(24), S(14) + (normRightBudget - normFullRightWidth) / 12);
 	}
 
-	// 1. 中央区域：页码及总页码组永远相对工具栏水平与垂直居中绘制
 	const int centerWidth = 2 * iconWidth + 2 * gap + pageWidth + innerPageGap + totalWidth;
-	const int centerLeft = max(4, (cx - centerWidth) / 2);
+	const int centerLeft = max(S(4), (cx - centerWidth) / 2);
 	const int centerRight = centerLeft + centerWidth;
 
-	const bool showCenter = (cx >= centerWidth + 8);
+	const bool showCenter = (cx >= centerWidth + S(8));
 	m_btnPrevPage.ShowWindow(showCenter ? SW_SHOW : SW_HIDE);
 	m_editCurrent.ShowWindow(showCenter ? SW_SHOW : SW_HIDE);
 	m_pageTotal.ShowWindow(showCenter ? SW_SHOW : SW_HIDE);
@@ -2244,19 +1965,20 @@ void CXiaoGongPDFDlg::layoutToolbar(int cx)
 	const int leftBudget = max(0, centerLeft - sideMargin - minCenterGap);
 	const int rightBudget = max(0, (cx - sideMargin) - (centerRight + minCenterGap));
 
+	const int divTopOffset = S(5);
+	const int divHeight = max(S(16), BTN_HEIGHT - divTopOffset * 2);
 	int dividerIndex = 0;
 	auto placeDivider = [&](int divX)
 	{
 		if (dividerIndex < static_cast<int>(_countof(m_toolbarDividers)))
 		{
 			m_toolbarDividers[dividerIndex].MoveWindow(
-				divX + (groupGap - 2) / 2, btnY + 5, 2, 24);
+				divX + (groupGap - 2) / 2, btnY + divTopOffset, 2, divHeight);
 			m_toolbarDividers[dividerIndex].ShowWindow(SW_SHOW);
 			++dividerIndex;
 		}
 	};
 
-	// 2. 左侧区域（打开 | 目录 | 查找）：左对齐，空间压缩时先缩为纯图标再逐个隐藏
 	bool showOpen = true;
 	bool showOutline = true;
 	bool showFind = true;
@@ -2305,7 +2027,6 @@ void CXiaoGongPDFDlg::layoutToolbar(int cx)
 	placeLeftBtn(m_btnOutline, showOutline);
 	placeLeftBtn(m_btnFind, showFind);
 
-	// 3. 右侧区域（缩放 | 页面视图 | 打印 | 右旋 | 批注 | 编辑 | 截图 | 首末页 | 全屏 | 更多）：右对齐，压缩时按优先级隐藏
 	bool showZoomStep = true;
 	bool showFitPage = true;
 	bool showPageLayout = true;
@@ -2502,64 +2223,68 @@ void CXiaoGongPDFDlg::OnSize(UINT nType, int cx, int cy)
 	CDialogEx::OnSize(nType, cx, cy);
 
 	bool doImmediateResizeRender = false;
-
-	// 全屏模式下不进行调整，已提前调整
 	if (m_isFullscreen && m_pdfView.GetSafeHwnd())
-	{
 		return;
-	}
 
-	// 检查控件是否有效，以及窗口是否为最小化状态
 	if (m_pdfView.GetSafeHwnd() && m_toolbar.GetSafeHwnd() &&
 		m_btnOpen.GetSafeHwnd() && nType != SIZE_MINIMIZED)
 	{
-		// ★★★ 禁止重绘，避免布局调整过程中的闪烁（高刷新率显示器优化）
 		SetRedraw(FALSE);
-		const int TOOLBAR_HEIGHT = 52;
-		const int TAB_HEIGHT = TITLE_BAR_HEIGHT;
-		const int BTN_HEIGHT = 34;
+
+		auto S = [this](int px) { return DpiScalePx(px); };
+		const int TOOLBAR_HEIGHT = ToolbarHeight();
+		const int TAB_HEIGHT = TitleBarHeight();
+		const int BTN_HEIGHT = ToolbarBtnHeight();
+		const int iconAreaW = TitleIconAreaWidth();
+		const int winBtnW = WinCtrlBtnWidth();
+		const int winCtrlTotalW = 3 * winBtnW;
 
 		if (m_tabCtrl.GetSafeHwnd())
 		{
-			m_tabCtrl.MoveWindow(TITLE_ICON_AREA_WIDTH, 0,
-				max(1, cx - TITLE_ICON_AREA_WIDTH - 138), TAB_HEIGHT);
+			m_tabCtrl.MoveWindow(iconAreaW, 0,
+				max(1, cx - iconAreaW - winCtrlTotalW), TAB_HEIGHT);
 			UpdateTabWidth();
 		}
-		m_btnMinimize.MoveWindow(cx - 138, 0, 46, TAB_HEIGHT);
-		m_btnMaximize.MoveWindow(cx - 92, 0, 46, TAB_HEIGHT);
-		m_btnCloseWindow.MoveWindow(cx - 46, 0, 46, TAB_HEIGHT);
+		m_btnMinimize.MoveWindow(cx - winCtrlTotalW, 0, winBtnW, TAB_HEIGHT);
+		m_btnMaximize.MoveWindow(cx - 2 * winBtnW, 0, winBtnW, TAB_HEIGHT);
+		m_btnCloseWindow.MoveWindow(cx - winBtnW, 0, winBtnW, TAB_HEIGHT);
 		m_btnMaximize.SetIconGlyph(IsZoomed() ? 0xE923 : 0xE922);
 		m_btnMaximize.SetToolTipText(IsZoomed() ? _T("还原") : _T("最大化"));
 		layoutToolbar(cx);
 
-		// 根据缩略图面板可见性调整布局
-		int pdfX, pdfWidth;
-		const int STATUS_BAR_HEIGHT = 25;  // 状态栏高度
+		CPDFDocument* pDoc = GetActiveDocument();
+		const bool hasDoc = (pDoc != nullptr && pDoc->IsOpen());
 
-		// 计算内容区域的起始Y坐标（工具栏 + 标签页 + 间距）
-		int contentY = TAB_HEIGHT + TOOLBAR_HEIGHT + 1;
-		int contentHeight = max(1, cy - contentY - STATUS_BAR_HEIGHT);
-		const bool showSearchResults = m_searchResultsVisible && m_doc;
-		const bool showNavSidebar = m_outlineVisible && m_doc && !showSearchResults;
+		int pdfX = 0;
+		int pdfWidth = cx;
+		const int STATUS_BAR_HEIGHT = StatusBarHeight();
+		const int zoomStatusW = ZoomStatusWidth();
+
+		const int contentY = TAB_HEIGHT + TOOLBAR_HEIGHT + 1;
+		const int contentHeight = max(1, cy - contentY - STATUS_BAR_HEIGHT);
+		const bool showSearchResults = m_searchResultsVisible && hasDoc;
+		const bool showNavSidebar = m_outlineVisible && hasDoc && !showSearchResults;
 		m_searchResultsHeader.ShowWindow(showSearchResults ? SW_SHOW : SW_HIDE);
 		m_btnCloseSearchResults.ShowWindow(showSearchResults ? SW_SHOW : SW_HIDE);
 		m_searchResultsList.ShowWindow(showSearchResults ? SW_SHOW : SW_HIDE);
 		if (showSearchResults)
 		{
 			UpdateSidebarWindowsVisibility(false);
-			const int panelWidth = min(320, max(220, cx / 3));
-			m_searchResultsHeader.MoveWindow(12, contentY, panelWidth - 50, 36);
-			m_btnCloseSearchResults.MoveWindow(panelWidth - 38, contentY + 2, 34, 32);
-			m_searchResultsList.MoveWindow(0, contentY + 36, panelWidth,
-				max(1, contentHeight - 36));
-			m_searchResultsList.SetColumnWidth(1, max(80, panelWidth - 82));
+			const int panelWidth = min(S(320), max(S(220), cx / 3));
+			const int resHeaderH = S(36);
+			m_searchResultsHeader.MoveWindow(S(12), contentY, panelWidth - S(50), resHeaderH);
+			m_btnCloseSearchResults.MoveWindow(panelWidth - S(38), contentY + S(2), S(34), S(32));
+			m_searchResultsList.MoveWindow(0, contentY + resHeaderH, panelWidth,
+				max(1, contentHeight - resHeaderH));
+			m_searchResultsList.SetColumnWidth(0, S(58));
+			m_searchResultsList.SetColumnWidth(1, max(S(80), panelWidth - S(82)));
 			pdfX = panelWidth + 1;
 			pdfWidth = cx - pdfX;
 		}
 		else if (showNavSidebar)
 		{
-			const int sidebarWidth = max(264, LIST_WIDTH + m_scrollBarWidth);
-			const int headerH = CPDFSidebarHeaderWnd::HEADER_HEIGHT;
+			const int sidebarWidth = max(S(264), SidebarBaseWidth() + m_scrollBarWidth);
+			const int headerH = m_sidebarHeader.GetHeaderHeight();
 			const int bodyY = contentY + headerH;
 			const int bodyH = max(1, contentHeight - headerH);
 			if (m_sidebarHeader.GetSafeHwnd())
@@ -2577,20 +2302,25 @@ void CXiaoGongPDFDlg::OnSize(UINT nType, int cx, int cy)
 		else
 		{
 			UpdateSidebarWindowsVisibility(false);
-			// 侧栏隐藏时，PDF 预览占满整个宽度
 			pdfX = 0;
 			pdfWidth = cx;
 		}
-		const int popupWidth = min(430, max(220, cx - 16));
+
+		const int popupWidth = min(S(430), max(S(220), cx - S(16)));
+		const int popupH = S(54);
 		const int popupX = (cx - popupWidth) / 2;
-		const int popupY = contentY + 8;
-		const int searchEditWidth = popupWidth - 172;
-		m_searchPopup.MoveWindow(popupX, popupY, popupWidth, 54);
-		m_editSearch.MoveWindow(popupX + 12, popupY + 10, searchEditWidth, BTN_HEIGHT);
-		m_searchMatchCount.MoveWindow(popupX + popupWidth - 158, popupY + 10, 54, BTN_HEIGHT);
-		m_btnPrevMatch.MoveWindow(popupX + popupWidth - 104, popupY + 10, 34, BTN_HEIGHT);
-		m_btnNextMatch.MoveWindow(popupX + popupWidth - 70, popupY + 10, 34, BTN_HEIGHT);
-		m_btnCloseSearchPopup.MoveWindow(popupX + popupWidth - 36, popupY + 10, 34, BTN_HEIGHT);
+		const int popupY = contentY + S(8);
+		const int popupBtnY = popupY + (popupH - BTN_HEIGHT) / 2;
+		const int searchBtnW = S(34);
+		const int matchCountW = S(54);
+		const int rightControlsW = matchCountW + 3 * searchBtnW + S(4);
+		const int searchEditWidth = max(S(60), popupWidth - S(16) - rightControlsW);
+		m_searchPopup.MoveWindow(popupX, popupY, popupWidth, popupH);
+		m_editSearch.MoveWindow(popupX + S(12), popupBtnY, searchEditWidth, BTN_HEIGHT);
+		m_searchMatchCount.MoveWindow(popupX + popupWidth - rightControlsW, popupBtnY, matchCountW, BTN_HEIGHT);
+		m_btnPrevMatch.MoveWindow(popupX + popupWidth - 3 * searchBtnW - S(2), popupBtnY, searchBtnW, BTN_HEIGHT);
+		m_btnNextMatch.MoveWindow(popupX + popupWidth - 2 * searchBtnW - S(2), popupBtnY, searchBtnW, BTN_HEIGHT);
+		m_btnCloseSearchPopup.MoveWindow(popupX + popupWidth - searchBtnW - S(2), popupBtnY, searchBtnW, BTN_HEIGHT);
 		m_searchPopup.ShowWindow(m_searchToolsVisible ? SW_SHOW : SW_HIDE);
 		m_editSearch.ShowWindow(m_searchToolsVisible ? SW_SHOW : SW_HIDE);
 		m_searchMatchCount.ShowWindow(m_searchToolsVisible ? SW_SHOW : SW_HIDE);
@@ -2598,9 +2328,8 @@ void CXiaoGongPDFDlg::OnSize(UINT nType, int cx, int cy)
 		m_btnNextMatch.ShowWindow(m_searchToolsVisible ? SW_SHOW : SW_HIDE);
 		m_btnCloseSearchPopup.ShowWindow(m_searchToolsVisible ? SW_SHOW : SW_HIDE);
 
-		// PDF视图，为状态栏留出空间
-		const int scrollBarSize = 16;
-		const bool showHorizontalBar = m_doc && m_pdfHorizontalScrollBar.GetSafeHwnd() &&
+		const int scrollBarSize = ScrollBarThickness();
+		const bool showHorizontalBar = hasDoc && m_pdfHorizontalScrollBar.GetSafeHwnd() &&
 			m_pdfHorizontalScrollBar.IsWindowVisible();
 		const int horizontalBarHeight = showHorizontalBar ? scrollBarSize : 0;
 		m_pdfView.MoveWindow(pdfX, contentY, max(1, pdfWidth - scrollBarSize),
@@ -2618,105 +2347,78 @@ void CXiaoGongPDFDlg::OnSize(UINT nType, int cx, int cy)
 		{
 			m_pdfVerticalScrollBar.MoveWindow(pdfX + pdfWidth - scrollBarSize,
 				contentY, scrollBarSize, max(1, contentHeight - horizontalBarHeight));
-			if (!m_doc)
+			if (!hasDoc)
 				m_pdfVerticalScrollBar.ShowWindow(SW_HIDE);
 		}
 		if (m_pdfHorizontalScrollBar.GetSafeHwnd())
 		{
 			m_pdfHorizontalScrollBar.MoveWindow(pdfX, contentY + contentHeight - scrollBarSize,
 				max(1, pdfWidth - scrollBarSize), scrollBarSize);
-			if (!m_doc)
+			if (!hasDoc)
 				m_pdfHorizontalScrollBar.ShowWindow(SW_HIDE);
 		}
 		if (m_pdfScrollCorner.GetSafeHwnd())
 		{
 			m_pdfScrollCorner.MoveWindow(pdfX + pdfWidth - scrollBarSize,
 				contentY + contentHeight - scrollBarSize, scrollBarSize, scrollBarSize);
-			if (!m_doc)
+			if (!hasDoc)
 				m_pdfScrollCorner.ShowWindow(SW_HIDE);
 		}
 
-		// ★★★ 不清除旧位图，让旧位图保留到防抖渲染完成后原子替换，避免 150ms 灰屏。
-		// OnPaint 中的裁剪逻辑（drawW/drawH 限制在客户区范围内）保证旧位图不会溢出新边界。
-
-		// ★★★ MoveWindow 会重置控件状态，需要立即根据模式设置滚动条
 		m_pdfView.ShowScrollBar(SB_VERT, FALSE);
 		m_pdfView.ShowScrollBar(SB_HORZ, FALSE);
 
-		// 状态栏在最底部
-		m_statusBar.MoveWindow(0, cy - STATUS_BAR_HEIGHT, max(1, cx - 86), STATUS_BAR_HEIGHT);
-		m_zoomStatus.MoveWindow(max(0, cx - 86), cy - STATUS_BAR_HEIGHT, 86, STATUS_BAR_HEIGHT);
+		m_statusBar.MoveWindow(0, cy - STATUS_BAR_HEIGHT, max(1, cx - zoomStatusW), STATUS_BAR_HEIGHT);
+		m_zoomStatus.MoveWindow(max(0, cx - zoomStatusW), cy - STATUS_BAR_HEIGHT, zoomStatusW, STATUS_BAR_HEIGHT);
 
-		// 更新工具栏控件状态 - 仅在文档已加载时更新
-		if (m_doc)
+		if (hasDoc)
 		{
-			// 仅在编辑框未聚焦且文本确实变化时更新页码，避免拖拽缩放时覆盖用户输入或高频抖动
 			if (::GetFocus() != m_editCurrent.GetSafeHwnd())
 			{
 				CString currentPage;
-				currentPage.Format(_T("%d"), m_currentPage + 1);
+				currentPage.Format(_T("%d"), pDoc->GetCurrentPage() + 1);
 				CString existingText;
 				m_editCurrent.GetWindowText(existingText);
 				if (existingText != currentPage)
 					m_editCurrent.SetWindowText(currentPage);
 			}
-
-			// 更新状态栏
 			UpdateStatusBar();
 		}
 
-		// 无论是否有文档，都需要重绘状态栏（修复未打开PDF时横向伸缩显示异常）
 		m_statusBar.Invalidate(FALSE);
 		m_statusBar.UpdateWindow();
 		m_zoomStatus.Invalidate(FALSE);
 
-		// ★★★ P1优化：使用防抖定时器延迟重渲染，避免拖拽调整窗口时高频触发完整渲染
-		// 拖拽过程中 WM_SIZE 以约 60fps 频率到来，每次都重渲染会严重阻塞 UI 线程
-		if (!m_suppressResizeRender && m_doc && m_currentPage >= 0)
+		if (!m_suppressResizeRender && hasDoc && pDoc->GetCurrentPage() >= 0)
 		{
-			// 保存最新的窗口尺寸，定时器触发时使用
 			m_pendingResizeCx = cx;
 			m_pendingResizeCy = cy;
 
-			ULONGLONG currentTick = GetTickCount64();
+			const ULONGLONG currentTick = GetTickCount64();
 			if (nType == SIZE_MAXIMIZED ||
 				m_lastResizeRenderTick == 0 ||
 				currentTick - m_lastResizeRenderTick >= RESIZE_THROTTLE_MS)
 			{
-				// 本次立即重渲染，取消旧的防抖定时器避免 60ms 后重复渲染
 				KillTimer(TIMER_ID_RESIZE_DEBOUNCE);
 				doImmediateResizeRender = true;
 			}
 			else
 			{
-				// 节流窗口内仅刷新防抖定时器，拖拽停手后再执行一次完整渲染
 				KillTimer(TIMER_ID_RESIZE_DEBOUNCE);
 				SetTimer(TIMER_ID_RESIZE_DEBOUNCE, RESIZE_DEBOUNCE_MS, NULL);
 			}
 		}
 
-		// ★★★ 重新启用重绘，一次性刷新整个窗口（高刷新率显示器优化）
 		SetRedraw(TRUE);
 
 		if (doImmediateResizeRender)
-		{
 			PerformResizeRender();
-		}
 
-		// ★★★ 两步刷新策略：
-		// 第一步：只对主对话框自身触发 ERASE（OnEraseBkgnd 填 COLOR_3DFACE），
-		//         不传播到子控件（无 RDW_ALLCHILDREN），避免标准控件白屏。
-		//         这一步确保最大化→还原后新暴露的背景区域被正确填色。
 		RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
-		// 第二步：让所有子控件重绘自身内容及非客户区边框（如页码输入框、分隔线），但不触发 ERASEBKGND。
 		RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
 
-		// ★★★ 确保PDF视图也立即重绘（应用居中等布局变化）
-		if (m_doc && m_currentPage >= 0 && !doImmediateResizeRender)
-		{
-			// 使用RDW_UPDATENOW强制立即处理WM_PAINT消息
+		if (hasDoc && pDoc->GetCurrentPage() >= 0 && !doImmediateResizeRender)
 			m_pdfView.RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
-		}
 	}
 }
 
@@ -2729,78 +2431,64 @@ void CXiaoGongPDFDlg::OnWindowPosChanged(WINDOWPOS* lpwndpos)
 	{
 		CRect rc;
 		GetWindowRect(&rc);
-		if (rc.Width() >= APP_MINWIDTH && rc.Height() >= APP_MINHEIGHT)
-		{
+		if (rc.Width() >= MinWindowWidth() && rc.Height() >= MinWindowHeight())
 			m_lastNormalWindowRect = rc;
-		}
 	}
 }
 
 BOOL CXiaoGongPDFDlg::OnMouseWheel(UINT nFlags, short zDelta, CPoint pt)
 {
-	// 检查文档是否加载
-	if (!m_doc || m_totalPages <= 0)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 		return CDialogEx::OnMouseWheel(nFlags, zDelta, pt);
 
-	// 使用成员变量防止重入
 	if (m_isRenderingWheelZoom)
 		return TRUE;
 
-	// 将屏幕坐标转换为客户区坐标
 	CPoint clientPt = pt;
 	m_pdfView.ScreenToClient(&clientPt);
 
-	// 检查鼠标是否在预览区域内
 	CRect rcPreview;
 	m_pdfView.GetClientRect(&rcPreview);
 	if (rcPreview.PtInRect(clientPt))
 	{
-		// 检查是否按下Ctrl键进行缩放
 		if (nFlags & MK_CONTROL)
 		{
 			try
 			{
-				m_isRenderingWheelZoom = true;  // 标记开始渲染
-
-				// 从当前真实缩放比例起步步进，避免从适页/适宽切到自定义缩放时发生画面跳变
+				m_isRenderingWheelZoom = true;
 				const float baseZoom = GetCurrentZoomBaseForStep();
 				float newZoom = (zDelta > 0) ? (baseZoom * 1.1f) : (baseZoom / 1.1f);
-
-				// 限制缩放范围 0.25x ~ 4.0x
 				if (newZoom < 0.25f) newZoom = 0.25f;
 				if (newZoom > 4.0f) newZoom = 4.0f;
 
-				// ★★★ 只有当缩放模式或缩放值真正改变时才调用 SetZoom
-				if (m_zoomMode != ZOOM_CUSTOM || fabs(newZoom - m_customZoom) > 0.001f)
-				{
+				if (pDoc->GetZoomMode() != ZOOM_CUSTOM || fabs(newZoom - pDoc->GetCustomZoom()) > 0.001f)
 					SetZoom(newZoom, ZOOM_CUSTOM);
-				}
 
-				m_isRenderingWheelZoom = false;  // 标记渲染完成
+				m_isRenderingWheelZoom = false;
 				return TRUE;
 			}
 			catch (...)
 			{
-				m_isRenderingWheelZoom = false;  // 确保发生异常时也重置标记
+				m_isRenderingWheelZoom = false;
 				MessageBox(_T("缩放页面时发生错误"), _T("错误"), MB_OK | MB_ICONERROR);
 				return FALSE;
 			}
 		}
 		else
 		{
-			// 滚轮滚动页面（按住 Shift 支持横向滚动）
-			int scrollAmount = (zDelta > 0) ? -120 : 120;
+			const int step = DpiScalePx(120);
+			const int scrollAmount = -(zDelta * step) / WHEEL_DELTA;
 			if (nFlags & MK_SHIFT)
-				ScrollToHorizontalPosition(m_scrollPositionH + scrollAmount);
+				ScrollToHorizontalPosition(pDoc->GetHorizontalScrollPosition() + scrollAmount);
 			else
-				ScrollToVerticalPosition(m_scrollPosition + scrollAmount);
-
+				ScrollToVerticalPosition(pDoc->GetScrollPosition() + scrollAmount);
 			return TRUE;
 		}
 	}
 
-	m_isRenderingWheelZoom = false;  // 确保最后重置标记
-	if (m_outlineVisible && m_doc && !(m_searchResultsVisible && m_doc))
+	m_isRenderingWheelZoom = false;
+	if (m_outlineVisible && !m_searchResultsVisible)
 	{
 		CWnd* pSidebarList = nullptr;
 		if (m_sidebarTab == SIDEBAR_TAB_THUMBNAILS &&
@@ -2828,14 +2516,17 @@ BOOL CXiaoGongPDFDlg::OnMouseWheel(UINT nFlags, short zDelta, CPoint pt)
 	return CDialogEx::OnMouseWheel(nFlags, zDelta, pt);
 }
 
-// 工具栏功能实现
 void CXiaoGongPDFDlg::UpdatePageControls()
 {
 	CString prevTotalText;
 	if (m_pageTotal.GetSafeHwnd())
 		m_pageTotal.GetWindowText(prevTotalText);
 
-	if (!m_doc)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	const int titleH = TitleBarHeight();
+	const int toolbarH = ToolbarHeight();
+
+	if (!pDoc || !pDoc->IsOpen())
 	{
 		m_editCurrent.SetWindowText(_T("0"));
 		const CString emptyTotal(_T("/ 0"));
@@ -2847,7 +2538,7 @@ void CXiaoGongPDFDlg::UpdatePageControls()
 				CRect clientRect;
 				GetClientRect(&clientRect);
 				layoutToolbar(clientRect.Width());
-				CRect toolbarArea(0, TITLE_BAR_HEIGHT, clientRect.Width(), TITLE_BAR_HEIGHT + 52);
+				CRect toolbarArea(0, titleH, clientRect.Width(), titleH + toolbarH);
 				RedrawWindow(&toolbarArea, NULL,
 					RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
 			}
@@ -2855,14 +2546,13 @@ void CXiaoGongPDFDlg::UpdatePageControls()
 		return;
 	}
 
-	// 更新当前页码显示
 	CString currentPage;
-	currentPage.Format(_T("%d"), m_currentPage + 1);
+	currentPage.Format(_T("%d"), pDoc->GetCurrentPage() + 1);
 	m_editCurrent.SetWindowText(currentPage);
-	m_editCurrent.UpdateWindow();  // 强制立即重绘，确保快速滚动时也能实时显示
+	m_editCurrent.UpdateWindow();
 
 	CString totalPages;
-	totalPages.Format(_T("/ %d"), m_totalPages);
+	totalPages.Format(_T("/ %d"), pDoc->GetTotalPages());
 	if (prevTotalText != totalPages)
 	{
 		m_pageTotal.SetWindowText(totalPages);
@@ -2871,17 +2561,14 @@ void CXiaoGongPDFDlg::UpdatePageControls()
 			CRect clientRect;
 			GetClientRect(&clientRect);
 			layoutToolbar(clientRect.Width());
-			CRect toolbarArea(0, TITLE_BAR_HEIGHT, clientRect.Width(), TITLE_BAR_HEIGHT + 52);
+			CRect toolbarArea(0, titleH, clientRect.Width(), titleH + toolbarH);
 			RedrawWindow(&toolbarArea, NULL,
 				RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
 		}
 	}
 
-	// 更新状态栏
 	UpdateStatusBar();
 
-	// 立即重绘按钮，确保状态变化可见
-	// ★★★ 使用FALSE参数避免擦除背景，减少高刷新率显示器上的闪烁
 	m_btnFirst.Invalidate(FALSE);
 	m_btnLast.Invalidate(FALSE);
 	m_btnFullscreen.Invalidate(FALSE);
@@ -2900,31 +2587,34 @@ void CXiaoGongPDFDlg::UpdateZoomStatus()
 		return;
 
 	CString zoomText;
-	if (m_doc && m_totalPages > 0)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (pDoc && pDoc->IsOpen() && pDoc->GetTotalPages() > 0)
 	{
-		if (m_uniformScale > 0.0f)
-			zoomText.Format(_T("%d%%"), max(1, static_cast<int>(m_uniformScale * 100.0f + 0.5f)));
+		const float scale = pDoc->GetUniformScale();
+		if (scale > 0.0f)
+			zoomText.Format(_T("%d%%"), max(1, static_cast<int>(scale * 100.0f + 0.5f)));
 	}
 	m_zoomStatus.SetWindowText(zoomText);
 }
 
 void CXiaoGongPDFDlg::SetStatusBarMessage(LPCTSTR message)
 {
-	CPDFDocument* pDoc = GetActiveDocument();
+	const CPDFDocument* pDoc = GetActiveDocument();
 	CString status(_T("  "));
-	if (pDoc)
+	if (pDoc && pDoc->IsOpen())
 	{
 		status += pDoc->GetFilePath();
-		if (m_currentPage >= 0 && m_currentPage < m_totalPages)
+		const int curPage = pDoc->GetCurrentPage();
+		if (curPage >= 0 && curPage < pDoc->GetTotalPages())
 		{
 			float pageW = 0.0f;
 			float pageH = 0.0f;
-			if (pDoc->GetPageBounds(m_currentPage, pageW, pageH) && pageW > 0.0f && pageH > 0.0f)
+			if (pDoc->GetPageBounds(curPage, pageW, pageH) && pageW > 0.0f && pageH > 0.0f)
 			{
 				status += _T("    |    ");
 				status += FormatPagePhysicalSize(pageW, pageH, false);
 			}
-			if (m_layoutMode == LAYOUT_TWO_PAGE_SPREAD)
+			if (pDoc->GetLayoutMode() == LAYOUT_TWO_PAGE_SPREAD)
 				status += _T("  [双页并排]");
 		}
 	}
@@ -2943,97 +2633,64 @@ void CXiaoGongPDFDlg::SetStatusBarMessage(LPCTSTR message)
 
 void CXiaoGongPDFDlg::OnBtnFirst()
 {
-	if (!m_doc || m_totalPages <= 0)
-		return;
-
-	GoToPage(0);
+	if (HasActiveOpenDocument())
+		GoToPage(0);
 }
 
 void CXiaoGongPDFDlg::OnBtnPrevPage()
 {
-	if (m_doc && m_currentPage > 0)
-		GoToPage(GetPrevSpreadPage(m_currentPage), false);
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (pDoc && pDoc->IsOpen() && pDoc->GetCurrentPage() > 0)
+		GoToPage(GetPrevSpreadPage(pDoc->GetCurrentPage()), false);
 }
 
 void CXiaoGongPDFDlg::OnBtnNextPage()
 {
-	if (m_doc && m_currentPage + 1 < m_totalPages)
-		GoToPage(GetNextSpreadPage(m_currentPage), false);
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (pDoc && pDoc->IsOpen() && pDoc->GetCurrentPage() + 1 < pDoc->GetTotalPages())
+		GoToPage(GetNextSpreadPage(pDoc->GetCurrentPage()), false);
 }
 
 void CXiaoGongPDFDlg::OnBtnLast()
 {
-	if (!m_doc || m_totalPages <= 0)
-		return;
-
-	GoToPage(m_totalPages - 1);
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (pDoc && pDoc->IsOpen() && pDoc->GetTotalPages() > 0)
+		GoToPage(pDoc->GetTotalPages() - 1);
 }
 
 void CXiaoGongPDFDlg::OnBtnFullscreen()
 {
-	// 切换全屏状态
 	if (!m_isFullscreen)
 		EnterFullscreen();
 	else
 		ExitFullscreen();
 }
 
-// ============ 旋转功能实现 ============
-
 void CXiaoGongPDFDlg::OnBtnRotateLeft()
 {
-#ifdef _DEBUG
-	TRACE(_T("OnBtnRotateLeft()\n"));
-#endif
-
-	if (!m_doc || m_totalPages <= 0)
-		return;
-
-	// 向左旋转（逆时针90度）
-	RotatePage(-90);
+	if (HasActiveOpenDocument())
+		RotatePage(-90);
 }
 
 void CXiaoGongPDFDlg::OnBtnRotateRight()
 {
-#ifdef _DEBUG
-	TRACE(_T("OnBtnRotateRight()\n"));
-#endif
-
-	if (!m_doc || m_totalPages <= 0)
-		return;
-
-	// 向右旋转（顺时针90度）
-	RotatePage(90);
+	if (HasActiveOpenDocument())
+		RotatePage(90);
 }
 
-// 编辑按钮点击事件
 void CXiaoGongPDFDlg::OnBtnEdit()
 {
-#ifdef _DEBUG
-	TRACE(_T("OnBtnEdit()\n"));
-#endif
-
-	// 检查是否有打开的文档
-	if (!m_doc || m_totalPages <= 0)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		MessageBox(_T("请先打开PDF文件"), _T("提示"), MB_OK | MB_ICONINFORMATION);
 		return;
 	}
 
-	// 获取当前活动文档
-	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc)
-	{
-		MessageBox(_T("无法获取当前文档"), _T("错误"), MB_OK | MB_ICONERROR);
-		return;
-	}
-
-	// 停止并等待后台搜索线程退出，避免搜索线程持有同一PDF文件句柄阻塞覆盖保存
 	FinishInlineTextAnnot(false);
 	CancelAreaCaptureMode(false);
 	CleanupSearches();
 
-	// 模态编辑期间挂起外部文件变化通知，防止编辑框借用的 m_ctx/m_doc 被异步重载或关闭
 	ScopedFileWatchSuspend suspendFileWatch(this);
 
 	auto normalizeFilePath = [](const CString& path) -> CString
@@ -3051,6 +2708,7 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 		float savedCustomZoom = 1.0f;
 		float savedUniformScale = 0.0f;
 		int savedScroll = 0;
+		int savedScrollH = 0;
 		PageLayoutMode savedLayoutMode = LAYOUT_SINGLE_CONTINUOUS;
 		std::map<int, int> savedRotations;
 		CString filePath;
@@ -3059,8 +2717,8 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 
 	std::vector<LockedDocState> lockedDocs;
 
-	// 创建编辑对话框
-	CPDFEditDialog editDlg(m_ctx, m_doc, pDoc->GetFilePath(), pDoc->GetPassword(), this);
+	CPDFEditDialog editDlg(pDoc->GetContext(), pDoc->GetDocument(),
+		pDoc->GetFilePath(), pDoc->GetPassword(), this);
 	editDlg.SetTargetFileHandlers(
 		[&](const CString& targetPath)
 		{
@@ -3080,9 +2738,9 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 				const bool isActive = (i == m_activeDocIndex);
 				if (isActive)
 				{
-					SaveDialogStateToDocument(openDoc);
 					ClearSelection();
 					CleanupBitmap();
+					m_layoutEngine.Clear();
 				}
 
 				LockedDocState state;
@@ -3094,6 +2752,7 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 				state.savedCustomZoom = openDoc->GetCustomZoom();
 				state.savedUniformScale = openDoc->GetUniformScale();
 				state.savedScroll = openDoc->GetScrollPosition();
+				state.savedScrollH = openDoc->GetHorizontalScrollPosition();
 				state.savedLayoutMode = openDoc->GetLayoutMode();
 				state.savedRotations = openDoc->GetPageRotations();
 				state.filePath = openDoc->GetFilePath();
@@ -3102,10 +2761,7 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 
 				openDoc->CloseDocument();
 				if (isActive)
-				{
-					m_doc = nullptr;
 					editDlg.RebindBorrowedDocument(nullptr);
-				}
 			}
 		},
 		[&](const CString& /*targetPath*/, bool moved)
@@ -3129,6 +2785,7 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 					state.doc->SetCurrentPage(clampedPage);
 					state.doc->RestoreReadingZoom(state.savedZoomMode, state.savedCustomZoom, state.savedUniformScale);
 					state.doc->SetScrollPosition(state.savedScroll);
+					state.doc->SetHorizontalScrollPosition(state.savedScrollH);
 					state.doc->SetLayoutMode(state.savedLayoutMode);
 					if (!moved)
 					{
@@ -3140,8 +2797,7 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 					}
 					else
 					{
-						AfxGetApp()->WriteProfileString(_T("ReadingPosition"),
-							ReadingStateKey(state.filePath) + _T("_Rotations"), _T(""));
+						CReadingSessionStore::ClearSavedRotations(state.filePath);
 					}
 				}
 				else
@@ -3154,13 +2810,14 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 
 				if (state.wasActive && state.doc->IsOpen())
 				{
-					LoadDialogStateFromDocument(state.doc);
+					BindActiveDocumentToUI();
 					ClearSearchResults();
-					editDlg.RebindBorrowedDocument(m_doc);
-					if (m_uniformScale <= 0.0f)
+					editDlg.RebindBorrowedDocument(state.doc->GetDocument());
+					const ZoomMode zMode = state.doc->GetZoomMode();
+					if (state.doc->GetUniformScale() <= 0.0f)
 						CalculatePagePositions(true);
 					else
-						CalculatePagePositions(m_zoomMode == ZOOM_FIT_WIDTH || m_zoomMode == ZOOM_FIT_PAGE);
+						CalculatePagePositions(zMode == ZOOM_FIT_WIDTH || zMode == ZOOM_FIT_PAGE);
 					UpdateScrollBar();
 					RenderVisiblePages();
 					m_sidebarSyncedDoc = nullptr;
@@ -3171,7 +2828,6 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 			}
 			lockedDocs.clear();
 
-			// 若覆盖后无法重新打开文档，关闭对应的失效标签页避免遗留空指针僵尸标签
 			if (!failedDocs.empty())
 			{
 				for (CPDFDocument* pFailedDoc : failedDocs)
@@ -3188,7 +2844,6 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 			}
 		});
 
-	// 显示对话框
 	if (editDlg.DoModal() == IDOK)
 	{
 		CString newFilePath = editDlg.GetSavedFilePath();
@@ -3224,7 +2879,6 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 	}
 }
 
-// 侧栏开关（目录 / 缩略图 / 批注列表）
 void CXiaoGongPDFDlg::OnCheckThumbnail()
 {
 	m_outlineVisible = !m_outlineVisible;
@@ -3233,7 +2887,7 @@ void CXiaoGongPDFDlg::OnCheckThumbnail()
 	UpdateOutlineButtonColors();
 	m_btnOutline.SetToolTipText(m_outlineVisible ?
 		_T("隐藏侧栏 (F9)") : _T("显示侧栏：目录 / 缩略图 / 批注 (F9)"));
-	if (m_outlineVisible && m_doc)
+	if (m_outlineVisible && HasActiveOpenDocument())
 		SyncSidebarForActiveDocument();
 	UpdateSidebarWindowsVisibility(true);
 	CRect rect;
@@ -3243,104 +2897,89 @@ void CXiaoGongPDFDlg::OnCheckThumbnail()
 
 void CXiaoGongPDFDlg::RotatePage(int degrees)
 {
-#ifdef _DEBUG
-	TRACE(_T("RotatePage() : degrees=%d\n"), degrees);
-#endif
-
-	if (!m_doc || m_totalPages <= 0 || m_currentPage < 0)
-		return;
-
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc)
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0 || pDoc->GetCurrentPage() < 0)
 		return;
 
+	const int curPage = pDoc->GetCurrentPage();
 	FinishInlineTextAnnot(false);
 	ClearSelection();
 	ClearActiveCaptureRect();
 	InvalidateLinkCache();
 
-	// 记录旋转前相对当前排版行的滚动比例，避免旋转改变总高度后视口跳到其他页
 	float relPageOffset = 0.0f;
 	bool hasRelPageOffset = false;
-	if (m_currentPage >= 0 &&
-		m_currentPage < static_cast<int>(m_pageRowTops.size()) &&
-		m_currentPage < static_cast<int>(m_pageRowHeights.size()) &&
-		m_pageRowHeights[m_currentPage] > 0)
+	const auto& rowTops = m_layoutEngine.GetPageRowTops();
+	const auto& rowHeights = m_layoutEngine.GetPageRowHeights();
+	if (curPage >= 0 &&
+		curPage < static_cast<int>(rowTops.size()) &&
+		curPage < static_cast<int>(rowHeights.size()) &&
+		rowHeights[curPage] > 0)
 	{
-		relPageOffset = static_cast<float>(m_scrollPosition - m_pageRowTops[m_currentPage]) /
-			static_cast<float>(m_pageRowHeights[m_currentPage]);
+		relPageOffset = static_cast<float>(pDoc->GetScrollPosition() - rowTops[curPage]) /
+			static_cast<float>(rowHeights[curPage]);
 		hasRelPageOffset = true;
 	}
 
-	// 获取当前页面的旋转角度
-	int currentRotation = GetPageRotation(m_currentPage);
-	// 计算新的旋转角度（保持在0-270范围内）
-	int newRotation = (currentRotation + degrees + 360) % 360;
-	// 更新旋转角度存储，并让文档对象同步失效页面尺寸缓存与位图缓存
-	m_pageRotations[m_currentPage] = newRotation;
-	pDoc->SetPageRotation(m_currentPage, newRotation);
-	pDoc->InvalidatePageRenderCache(m_currentPage);
+	const int currentRotation = pDoc->GetPageRotation(curPage);
+	const int newRotation = (currentRotation + degrees + 360) % 360;
+	pDoc->SetPageRotation(curPage, newRotation);
+	{
+		CSingleLock lock(&m_renderLock, TRUE);
+		pDoc->InvalidatePageRenderCache(curPage);
+	}
+	m_panOffset = CPoint(0, 0);
 
-	// 旋转后重置平移偏移量（因为页面尺寸改变了）
-	m_panOffset.x = 0;
-	m_panOffset.y = 0;
-
-#ifdef _DEBUG
-	TRACE(_T("旋转前重置平移偏移量: (%d, %d)\n"), m_panOffset.x, m_panOffset.y);
-#endif
-
-	// 重新计算页面位置，并按原排版行相对位置锚定当前页
 	CalculatePagePositions();
+	const auto& nextRowTops = m_layoutEngine.GetPageRowTops();
+	const auto& nextRowHeights = m_layoutEngine.GetPageRowHeights();
 	if (hasRelPageOffset &&
-		m_currentPage >= 0 &&
-		m_currentPage < static_cast<int>(m_pageRowTops.size()) &&
-		m_currentPage < static_cast<int>(m_pageRowHeights.size()))
+		curPage >= 0 &&
+		curPage < static_cast<int>(nextRowTops.size()) &&
+		curPage < static_cast<int>(nextRowHeights.size()))
 	{
 		CRect viewRect;
 		m_pdfView.GetClientRect(&viewRect);
-		const int maxScroll = max(0, m_totalScrollHeight - viewRect.Height());
-		const int targetY = m_pageRowTops[m_currentPage] +
-			static_cast<int>(relPageOffset * m_pageRowHeights[m_currentPage]);
-		m_scrollPosition = max(0, min(targetY, maxScroll));
+		const int maxScroll = max(0, m_layoutEngine.GetTotalScrollHeight() - viewRect.Height());
+		const int targetY = nextRowTops[curPage] +
+			static_cast<int>(relPageOffset * nextRowHeights[curPage]);
+		pDoc->SetScrollPosition(max(0, min(targetY, maxScroll)));
 	}
 	UpdateScrollBar();
 	RenderVisiblePages();
-	m_thumbnailListWnd.NotifyPageInvalidated(m_currentPage);
+	m_thumbnailListWnd.NotifyPageInvalidated(curPage);
 
-	// 保存当前状态并立即持久化单页旋转记录，同时刷新底部页面物理尺寸显示
 	SaveCurrentPageZoomState();
-	SaveDialogStateToDocument(pDoc);
 	SaveReadingPosition(pDoc);
 	UpdateStatusBar();
 }
 
-int CXiaoGongPDFDlg::GetPageRotation(int pageNumber)
+int CXiaoGongPDFDlg::GetPageRotation(int pageNumber) const
 {
-	auto it = m_pageRotations.find(pageNumber);
-	if (it != m_pageRotations.end())
-		return it->second;
-	return 0;  // 默认无旋转
+	const CPDFDocument* pDoc = GetActiveDocument();
+	return pDoc ? pDoc->GetPageRotation(pageNumber) : 0;
 }
 
 void CXiaoGongPDFDlg::OnEnChangeEditCurrent()
 {
-	// 实时验证在 OnEditCurrentKillFocus 中处理
-	// 这里保持空实现，避免输入时频繁触发
 }
 
 void CXiaoGongPDFDlg::OnEnChangeEditSearch()
 {
-	if (!m_doc || m_isUpdatingSearchEdit)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || m_isUpdatingSearchEdit)
 		return;
 
 	CString searchText;
 	m_editSearch.GetWindowText(searchText);
 	searchText.Trim();
-	if (searchText == m_searchKeyword)
+	if (searchText == pDoc->GetSearchKeyword())
 		return;
-	if (!m_isSearching && m_searchMatches.empty() && !m_searchResultsVisible &&
-		m_searchKeyword.IsEmpty())
+	if (!m_isSearching && pDoc->GetSearchMatches().empty() && !m_searchResultsVisible &&
+		pDoc->GetSearchKeyword().IsEmpty())
+	{
 		return;
+	}
 
 	StopSearch();
 	ClearSearchResults();
@@ -3349,41 +2988,33 @@ void CXiaoGongPDFDlg::OnEnChangeEditSearch()
 
 void CXiaoGongPDFDlg::OnEditCurrentKillFocus()
 {
-	if (!m_doc || m_totalPages <= 0)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 		return;
 
-	// 获取当前输入的页码
 	CString strPageNum;
 	m_editCurrent.GetWindowText(strPageNum);
-
-	// 如果为空或不合法，恢复为当前页码
 	if (strPageNum.IsEmpty())
 	{
 		CString currentPage;
-		currentPage.Format(_T("%d"), m_currentPage + 1);
+		currentPage.Format(_T("%d"), pDoc->GetCurrentPage() + 1);
 		m_editCurrent.SetWindowText(currentPage);
 		return;
 	}
 
-	// 转换为整数
-	int pageNum = _ttoi(strPageNum);
-
-	// 检查页码范围 (1到m_totalPages)
-	if (pageNum < 1 || pageNum > m_totalPages)
+	const int pageNum = _ttoi(strPageNum);
+	if (pageNum < 1 || pageNum > pDoc->GetTotalPages())
 	{
-		// 页码无效，恢复为当前页码
 		CString currentPage;
-		currentPage.Format(_T("%d"), m_currentPage + 1);
+		currentPage.Format(_T("%d"), pDoc->GetCurrentPage() + 1);
 		m_editCurrent.SetWindowText(currentPage);
 
-		// 提示用户
 		CString msg;
-		msg.Format(_T("页码必须在 1 到 %d 之间"), m_totalPages);
+		msg.Format(_T("页码必须在 1 到 %d 之间"), pDoc->GetTotalPages());
 		MessageBox(msg, _T("提示"), MB_OK | MB_ICONINFORMATION);
 	}
 	else
 	{
-		// 有效页码，跳转到该页（即使是当前页也跳转，确保连续滚动模式下滚动到正确位置）
 		GoToPage(pageNum - 1);
 	}
 }
@@ -3393,51 +3024,21 @@ void CXiaoGongPDFDlg::InitializeToolbar()
 	m_toolbar.ModifyStyle(WS_BORDER, WS_CLIPSIBLINGS, SWP_FRAMECHANGED);
 	m_toolbar.SetWindowPos(&CWnd::wndBottom, 0, 0, 0, 0,
 		SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-	// 创建工具栏字体。
-	LOGFONT lf;
-	memset(&lf, 0, sizeof(LOGFONT));
-	lf.lfHeight = -16;          // 工具栏按钮和输入框使用更易读的字号
+
+	LOGFONT lf = {};
+	lf.lfHeight = -DpiScalePx(16);
 	lf.lfWeight = FW_MEDIUM;
 	lf.lfCharSet = DEFAULT_CHARSET;
 	lf.lfOutPrecision = OUT_DEFAULT_PRECIS;
 	lf.lfClipPrecision = CLIP_DEFAULT_PRECIS;
-	lf.lfQuality = CLEARTYPE_QUALITY;  // ClearType渲染，更锐利
+	lf.lfQuality = CLEARTYPE_QUALITY;
 	lf.lfPitchAndFamily = DEFAULT_PITCH | FF_SWISS;
 	_tcscpy_s(lf.lfFaceName, _T("微软雅黑"));
 
-	// 确保先删除可能存在的字体对象
-	m_buttonFont.DeleteObject();
-
-	// 创建新的字体对象
+	if (m_buttonFont.GetSafeHandle())
+		m_buttonFont.DeleteObject();
 	m_buttonFont.CreateFontIndirect(&lf);
 
-	// 为所有按钮设置新字体
-	m_btnFirst.SetFont(&m_buttonFont);
-	m_btnPrevPage.SetFont(&m_buttonFont);
-	m_btnNextPage.SetFont(&m_buttonFont);
-	m_btnPrint.SetFont(&m_buttonFont);
-	m_btnSnapshot.SetFont(&m_buttonFont);
-	m_btnPageLayout.SetFont(&m_buttonFont);
-	m_btnAnnotate.SetFont(&m_buttonFont);
-	m_btnOpen.SetFont(&m_buttonFont);
-	m_btnZoomOut.SetFont(&m_buttonFont);
-	m_btnFitWidth.SetFont(&m_buttonFont);
-	m_btnFitPage.SetFont(&m_buttonFont);
-	m_btnZoomIn.SetFont(&m_buttonFont);
-	m_btnMore.SetFont(&m_buttonFont);
-	m_btnMinimize.SetFont(&m_buttonFont);
-	m_btnMaximize.SetFont(&m_buttonFont);
-	m_btnCloseWindow.SetFont(&m_buttonFont);
-	m_btnLast.SetFont(&m_buttonFont);
-	m_btnFullscreen.SetFont(&m_buttonFont);
-	m_btnRotateLeft.SetFont(&m_buttonFont);
-	m_btnRotateRight.SetFont(&m_buttonFont);
-	m_btnEdit.SetFont(&m_buttonFont);
-	m_btnFind.SetFont(&m_buttonFont);
-	m_btnPrevMatch.SetFont(&m_buttonFont);
-	m_btnNextMatch.SetFont(&m_buttonFont);
-
-	// 设置编辑框与总页码静态文本的字体、居中对齐及裁剪属性
 	m_editCurrent.ModifyStyle(0, WS_CLIPSIBLINGS | ES_CENTER);
 	m_pageTotal.ModifyStyle(SS_TYPEMASK,
 		WS_CLIPSIBLINGS | SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX);
@@ -3450,11 +3051,7 @@ void CXiaoGongPDFDlg::InitializeToolbar()
 		if (pBtn->GetSafeHwnd())
 			pBtn->ModifyStyle(0, WS_CLIPSIBLINGS);
 	}
-	m_editCurrent.SetFont(&m_buttonFont);
-	m_pageTotal.SetFont(&m_buttonFont);
-	m_editSearch.SetFont(&m_buttonFont);
 
-	// 大部分图标由 Windows 系统字体提供，左右旋转使用内置 PNG 图标。
 	m_btnFirst.SetWindowText(_T("首页"));
 	m_btnOpen.SetWindowText(_T("打开"));
 	m_btnOpen.SetIconGlyph(0xE8E5);
@@ -3525,11 +3122,9 @@ void CXiaoGongPDFDlg::InitializeToolbar()
 	m_btnNextMatch.SetToolTipText(_T("下一个匹配项"));
 	m_editSearch.SetCueBanner(_T("搜索文档"));
 
-	// 设置初始文本
 	m_editCurrent.SetWindowText(_T("0"));
 	m_pageTotal.SetWindowText(_T("/ 0"));
 
-	// 确保所有按钮默认启用
 	m_btnFirst.EnableWindow(TRUE);
 	m_btnLast.EnableWindow(TRUE);
 	m_btnFullscreen.EnableWindow(TRUE);
@@ -3538,7 +3133,6 @@ void CXiaoGongPDFDlg::InitializeToolbar()
 	m_btnEdit.EnableWindow(TRUE);
 	m_editCurrent.EnableWindow(TRUE);
 
-	// 所有工具栏按钮使用相同圆角。
 	m_btnFirst.SetCornerRadius(6);
 	m_btnPrevPage.SetCornerRadius(6);
 	m_btnNextPage.SetCornerRadius(6);
@@ -3567,44 +3161,38 @@ void CXiaoGongPDFDlg::InitializeToolbar()
 
 void CXiaoGongPDFDlg::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 {
-	// 如果没有加载文档，直接返回到默认处理
-	if (!m_doc || m_totalPages <= 0)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		CDialogEx::OnKeyDown(nChar, nRepCnt, nFlags);
 		return;
 	}
 
-	// 根据按键处理不同的操作
+	const int curPage = pDoc->GetCurrentPage();
+	const int totalPages = pDoc->GetTotalPages();
+
 	switch (nChar)
 	{
-	case VK_LEFT:  // 左方向键 - 上一页/上一对页
-		if (m_currentPage > 0)
-			GoToPage(GetPrevSpreadPage(m_currentPage), false);
+	case VK_LEFT:
+	case VK_PRIOR:
+		if (curPage > 0)
+			GoToPage(GetPrevSpreadPage(curPage), false);
 		break;
 
-	case VK_RIGHT:  // 右方向键 - 下一页/下一对页
-		if (m_currentPage < m_totalPages - 1)
-			GoToPage(GetNextSpreadPage(m_currentPage), false);
+	case VK_RIGHT:
+	case VK_NEXT:
+		if (curPage < totalPages - 1)
+			GoToPage(GetNextSpreadPage(curPage), false);
 		break;
 
-	case VK_PRIOR:  // Page Up键 - 上一页/上一对页
-		if (m_currentPage > 0)
-			GoToPage(GetPrevSpreadPage(m_currentPage), false);
-		break;
-
-	case VK_NEXT:  // Page Down键 - 下一页/下一对页
-		if (m_currentPage < m_totalPages - 1)
-			GoToPage(GetNextSpreadPage(m_currentPage), false);
-		break;
-
-	case VK_HOME:  // Home键 - 首页
-		if (m_currentPage != 0)
+	case VK_HOME:
+		if (curPage != 0)
 			GoToPage(0);
 		break;
 
-	case VK_END:  // End键 - 末页
-		if (m_currentPage != m_totalPages - 1)
-			GoToPage(m_totalPages - 1);
+	case VK_END:
+		if (curPage != totalPages - 1)
+			GoToPage(totalPages - 1);
 		break;
 
 	default:
@@ -3615,8 +3203,10 @@ void CXiaoGongPDFDlg::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 
 BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 {
-	// 鼠标侧键（XBUTTON1 后退 / XBUTTON2 前进）：全局拦截主窗口及子控件，避免连点变为 DBLCLK 漏触发或触发重复 APPCOMMAND
-	if (m_doc && m_totalPages > 0 && GetSafeHwnd() &&
+	CPDFDocument* pDoc = GetActiveDocument();
+	const bool hasDoc = (pDoc != nullptr && pDoc->IsOpen() && pDoc->GetTotalPages() > 0);
+
+	if (hasDoc && GetSafeHwnd() &&
 		(pMsg->hwnd == GetSafeHwnd() || ::IsChild(GetSafeHwnd(), pMsg->hwnd)))
 	{
 		if (pMsg->message == WM_XBUTTONDOWN || pMsg->message == WM_XBUTTONDBLCLK)
@@ -3641,7 +3231,6 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 		}
 	}
 
-	// Alt + 左/右方向键（Windows 下 Alt 组合键以 WM_SYSKEYDOWN 分发）：后退 / 前进阅读位置
 	if ((pMsg->message == WM_SYSKEYDOWN || pMsg->message == WM_KEYDOWN) &&
 		(pMsg->wParam == VK_LEFT || pMsg->wParam == VK_RIGHT))
 	{
@@ -3649,9 +3238,9 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 			((HIWORD(pMsg->lParam) & KF_ALTDOWN) != 0);
 		const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
 		const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-		if (altDown && !ctrlDown && !shiftDown && !IsEditControlFocused() && !m_inlineAnnot.active)
+		if (altDown && !ctrlDown && !shiftDown && !IsEditControlFocused() && !m_inlineAnnotCtrl.IsActive())
 		{
-			if (m_doc && m_totalPages > 0)
+			if (hasDoc)
 			{
 				if (pMsg->wParam == VK_LEFT)
 					NavigateReadingHistoryBack();
@@ -3690,11 +3279,11 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 		}
 	}
 
-	// 如果是键盘消息
 	if (pMsg->message == WM_KEYDOWN || pMsg->message == WM_CHAR)
 	{
-		if (m_inlineAnnot.active && m_inlineAnnotEdit.GetSafeHwnd() &&
-			pMsg->hwnd == m_inlineAnnotEdit.GetSafeHwnd() && pMsg->wParam == VK_RETURN &&
+		const HWND hAnnotEdit = m_inlineAnnotCtrl.GetEditHwnd();
+		if (m_inlineAnnotCtrl.IsActive() && hAnnotEdit &&
+			pMsg->hwnd == hAnnotEdit && pMsg->wParam == VK_RETURN &&
 			!(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000))
 		{
 			if (pMsg->message == WM_KEYDOWN)
@@ -3722,23 +3311,17 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 			return TRUE;
 		}
 
-		// 处理ESC键 - 关闭当前临时界面
 		if (pMsg->wParam == VK_ESCAPE)
 		{
-			if (m_inlineAnnot.active)
+			if (m_inlineAnnotCtrl.IsActive())
 			{
-				if (m_inlineAnnot.colorPopupOpen)
-				{
-					m_inlineAnnot.colorPopupOpen = false;
-					InvalidateSelection();
-				}
+				if (m_inlineAnnotCtrl.IsColorPopupOpen())
+					m_inlineAnnotCtrl.CloseColorPopup();
 				else
-				{
 					FinishInlineTextAnnot(false);
-				}
 				return TRUE;
 			}
-			if (m_isAreaCaptureMode)
+			if (m_areaCapture.IsActive())
 			{
 				CancelAreaCaptureMode(true);
 				return TRUE;
@@ -3753,7 +3336,9 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 				OnCloseSearchPopup();
 			}
 			else if (m_isFullscreen)
+			{
 				ExitFullscreen();
+			}
 			else if (m_hasSelection)
 			{
 				ClearSelection();
@@ -3766,8 +3351,7 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 		const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 		const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
 
-		// 区域截图框选完成后的快捷操作：Enter / Ctrl+C 复制，Ctrl+S 另存为 PNG
-		if (m_isAreaCaptureMode && m_hasCaptureRect && !IsEditControlFocused() && !altDown)
+		if (m_areaCapture.IsActive() && m_areaCapture.HasCaptureRect() && !IsEditControlFocused() && !altDown)
 		{
 			if ((!ctrlDown && !shiftDown && pMsg->wParam == VK_RETURN) ||
 				(ctrlDown && !shiftDown && pMsg->wParam == 'C'))
@@ -3782,21 +3366,18 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 			}
 		}
 
-		// 处理 Ctrl + D - 打开文档属性与页面物理尺寸面板
 		if (ctrlDown && !shiftDown && !altDown && pMsg->wParam == 'D')
 		{
 			OnMenuDocProperties();
 			return TRUE;
 		}
 
-		// 处理 Ctrl + S - 将批注与页面旋转保存写回原 PDF
-		if (ctrlDown && !shiftDown && !altDown && !m_isAreaCaptureMode && pMsg->wParam == 'S')
+		if (ctrlDown && !shiftDown && !altDown && !m_areaCapture.IsActive() && pMsg->wParam == 'S')
 		{
 			OnMenuSavePdf();
 			return TRUE;
 		}
 
-		// 处理 Ctrl + H / Ctrl + U / Ctrl + T - 选中文本高亮 / 下划线 / 添加文字批注
 		if (ctrlDown && !shiftDown && !altDown && !IsEditControlFocused())
 		{
 			if (pMsg->wParam == 'H')
@@ -3816,28 +3397,24 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 			}
 		}
 
-		// 处理 Ctrl + Shift + S - 框选区域高清截图
 		if (ctrlDown && shiftDown && !altDown && pMsg->wParam == 'S')
 		{
 			OnMenuRegionCapture();
 			return TRUE;
 		}
 
-		// 处理 Ctrl + Shift + E - 导出页面为图片
 		if (ctrlDown && shiftDown && !altDown && pMsg->wParam == 'E')
 		{
 			OnMenuExportImages();
 			return TRUE;
 		}
 
-		// 处理 Ctrl + Q - 退出程序
 		if (ctrlDown && !altDown && !shiftDown && pMsg->wParam == 'Q')
 		{
 			onMenuExit();
 			return TRUE;
 		}
 
-		// 处理 Ctrl + W / Ctrl + F4 - 关闭当前标签页
 		if (ctrlDown && !altDown &&
 			((!shiftDown && pMsg->wParam == 'W') || pMsg->wParam == VK_F4))
 		{
@@ -3846,7 +3423,6 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 			return TRUE;
 		}
 
-		// 处理 Ctrl + Tab / Ctrl + Shift + Tab - 循环切换标签页
 		if (ctrlDown && !altDown && pMsg->wParam == VK_TAB)
 		{
 			const int docCount = static_cast<int>(m_documents.size());
@@ -3866,7 +3442,6 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 			return TRUE;
 		}
 
-		// 处理 Ctrl + G - 聚焦顶部页码框快速跳页
 		if (ctrlDown && !altDown && !shiftDown && pMsg->wParam == 'G')
 		{
 			if (m_isFullscreen)
@@ -3879,31 +3454,29 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 			return TRUE;
 		}
 
-		// 处理 Ctrl + (+ / - / 0) - 键盘放大、缩小、恢复适合宽度
 		if (ctrlDown && !altDown && !IsEditControlFocused())
 		{
 			if (pMsg->wParam == VK_OEM_PLUS || pMsg->wParam == VK_ADD)
 			{
-				if (m_doc && m_totalPages > 0)
+				if (hasDoc)
 					OnBtnZoomIn();
 				return TRUE;
 			}
 			if (pMsg->wParam == VK_OEM_MINUS || pMsg->wParam == VK_SUBTRACT)
 			{
-				if (m_doc && m_totalPages > 0)
+				if (hasDoc)
 					OnBtnZoomOut();
 				return TRUE;
 			}
 			if (!shiftDown && (pMsg->wParam == '0' || pMsg->wParam == VK_NUMPAD0))
 			{
-				if (m_doc && m_totalPages > 0)
+				if (hasDoc)
 					OnBtnFitWidth();
 				return TRUE;
 			}
 		}
 
-		// 处理Ctrl+C - 复制选中文本
-		if ((GetKeyState(VK_CONTROL) & 0x8000) && pMsg->wParam == 'C')
+		if (ctrlDown && pMsg->wParam == 'C')
 		{
 			if (m_hasSelection && !IsEditControlFocused())
 			{
@@ -3912,149 +3485,125 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 			}
 		}
 
-		// 处理Ctrl + O - 文件打开快捷键
-		if ((GetKeyState(VK_CONTROL) & 0x8000) && pMsg->wParam == 'O') {
+		if (ctrlDown && pMsg->wParam == 'O')
+		{
 			onMenuOpen();
 			return TRUE;
 		}
 
-		// 处理Ctrl + P - 打印快捷键
-		if ((GetKeyState(VK_CONTROL) & 0x8000) && pMsg->wParam == 'P') {
+		if (ctrlDown && pMsg->wParam == 'P')
+		{
 			onMenuPrint();
 			return TRUE;
 		}
 
-		// F9 切换目录侧栏
 		if (pMsg->wParam == VK_F9)
 		{
 			ToggleThumbnailPanel();
 			return TRUE;
 		}
 
-		// Ctrl+Shift+F 切换大小写匹配方式。
-		if ((GetKeyState(VK_CONTROL) & 0x8000) &&
-			(GetKeyState(VK_SHIFT) & 0x8000) && pMsg->wParam == 'F')
+		if (ctrlDown && shiftDown && pMsg->wParam == 'F')
 		{
 			m_searchCaseSensitive = !m_searchCaseSensitive;
-			if (!m_searchKeyword.IsEmpty())
-				SearchPDF(m_searchKeyword, m_searchCaseSensitive);
+			if (pDoc && !pDoc->GetSearchKeyword().IsEmpty())
+				SearchPDF(pDoc->GetSearchKeyword(), m_searchCaseSensitive);
 			else
 				SetStatusBarMessage(m_searchCaseSensitive ?
 					_T("搜索：区分大小写") : _T("搜索：忽略大小写"));
 			return TRUE;
 		}
 
-		// 处理Ctrl + F - 聚焦到搜索框
-		if ((GetKeyState(VK_CONTROL) & 0x8000) && pMsg->wParam == 'F')
+		if (ctrlDown && pMsg->wParam == 'F')
 		{
 			ShowSearchTools();
 			return TRUE;
 		}
 
-		// 处理F3 - 查找下一个
 		if (pMsg->wParam == VK_F3)
 		{
-			if (GetKeyState(VK_SHIFT) & 0x8000)
-			{
-				// Shift+F3 - 查找上一个
+			if (shiftDown)
 				GoToPrevMatch();
-			}
 			else
-			{
-				// F3 - 查找下一个
 				GoToNextMatch();
-			}
 			return TRUE;
 		}
 
-		// 处理F11 - 全屏快捷键
-		if (pMsg->wParam == VK_F11) {
+		if (pMsg->wParam == VK_F11)
+		{
 			OnBtnFullscreen();
 			return TRUE;
 		}
 
-		// 处理Ctrl+L - 向左旋转
-		if ((GetKeyState(VK_CONTROL) & 0x8000) && pMsg->wParam == 'L')
+		if (ctrlDown && pMsg->wParam == 'L')
 		{
 			OnBtnRotateLeft();
 			return TRUE;
 		}
 
-		// 处理Ctrl+R - 向右旋转
-		if ((GetKeyState(VK_CONTROL) & 0x8000) && pMsg->wParam == 'R')
+		if (ctrlDown && pMsg->wParam == 'R')
 		{
 			OnBtnRotateRight();
 			return TRUE;
 		}
 
-		// 处理Enter键 - 在页码编辑框或搜索框中按Enter键
 		if (pMsg->wParam == VK_RETURN)
 		{
-			// 检查焦点是否在页码编辑框上
 			CWnd* pFocusWnd = GetFocus();
 			if (pFocusWnd && pFocusWnd->GetSafeHwnd() == m_editCurrent.GetSafeHwnd())
 			{
-				// 获取输入的页码
-				CString strPageNum;
-				m_editCurrent.GetWindowText(strPageNum);
-
-				if (!strPageNum.IsEmpty())
+				if (hasDoc)
 				{
-					int pageNum = _ttoi(strPageNum);
-
-					// 验证页码范围
-					if (pageNum >= 1 && pageNum <= m_totalPages)
+					CString strPageNum;
+					m_editCurrent.GetWindowText(strPageNum);
+					if (!strPageNum.IsEmpty())
 					{
-						// 跳转到目标页面
-						GoToPage(pageNum - 1);
-					}
-					else
-					{
-						// 页码无效，恢复为当前页码
-						CString currentPage;
-						currentPage.Format(_T("%d"), m_currentPage + 1);
-						m_editCurrent.SetWindowText(currentPage);
+						const int pageNum = _ttoi(strPageNum);
+						if (pageNum >= 1 && pageNum <= pDoc->GetTotalPages())
+						{
+							GoToPage(pageNum - 1);
+						}
+						else
+						{
+							CString currentPage;
+							currentPage.Format(_T("%d"), pDoc->GetCurrentPage() + 1);
+							m_editCurrent.SetWindowText(currentPage);
 
-						// 提示用户
-						CString msg;
-						msg.Format(_T("页码必须在 1 到 %d 之间"), m_totalPages);
-						MessageBox(msg, _T("提示"), MB_OK | MB_ICONINFORMATION);
+							CString msg;
+							msg.Format(_T("页码必须在 1 到 %d 之间"), pDoc->GetTotalPages());
+							MessageBox(msg, _T("提示"), MB_OK | MB_ICONINFORMATION);
+						}
 					}
 				}
-
 				return TRUE;
 			}
-			// 检查焦点是否在搜索框上
 			else if (pFocusWnd && pFocusWnd->GetSafeHwnd() == m_editSearch.GetSafeHwnd())
 			{
-				// 执行搜索
 				OnBtnFind();
 				return TRUE;
 			}
 		}
 
-		// ★★★ 处理导航键（左右箭头、Page Up/Down、Home/End）- 翻页功能
-		// 焦点在搜索框或页码框等编辑框内时不拦截，保证输入光标移动与选字正常
 		if (!IsEditControlFocused() &&
 			(pMsg->wParam == VK_LEFT || pMsg->wParam == VK_RIGHT ||
 				pMsg->wParam == VK_PRIOR || pMsg->wParam == VK_NEXT ||
 				pMsg->wParam == VK_HOME || pMsg->wParam == VK_END))
 		{
-			OnKeyDown((UINT)pMsg->wParam, 1, 0);
+			OnKeyDown(static_cast<UINT>(pMsg->wParam), 1, 0);
 			return TRUE;
 		}
 	}
 
 	return CDialogEx::PreTranslateMessage(pMsg);
-} 
+}
 
 void CXiaoGongPDFDlg::OnGetMinMaxInfo(MINMAXINFO* lpMMI)
 {
 	CDialogEx::OnGetMinMaxInfo(lpMMI);
 
-	// 设置窗口的最小跟踪尺寸（这是用户通过拖动窗口边缘能够调整的最小大小）
-	lpMMI->ptMinTrackSize.x = APP_MINWIDTH;
-	lpMMI->ptMinTrackSize.y = APP_MINHEIGHT;
+	const UINT dpi = GetSafeHwnd() ? GetDpiForHwnd(GetSafeHwnd()) : m_dpi;
+	lpMMI->ptMinTrackSize.x = ::DpiScale(APP_MINWIDTH, dpi);
+	lpMMI->ptMinTrackSize.y = ::DpiScale(APP_MINHEIGHT, dpi);
 
 	if (m_isFullscreen || !GetSafeHwnd())
 		return;
@@ -4066,7 +3615,7 @@ void CXiaoGongPDFDlg::OnGetMinMaxInfo(MINMAXINFO* lpMMI)
 		const RECT& monitor = monitorInfo.rcMonitor;
 		const RECT& work = monitorInfo.rcWork;
 		RECT frame = { 0, 0, 0, 0 };
-		::AdjustWindowRectEx(&frame, GetStyle(), FALSE, GetExStyle());
+		AdjustWindowRectExForDpiCompat(&frame, GetStyle(), FALSE, GetExStyle(), dpi);
 		lpMMI->ptMaxPosition.x = work.left - monitor.left + frame.left;
 		lpMMI->ptMaxPosition.y = work.top - monitor.top + frame.top;
 		lpMMI->ptMaxSize.x = work.right - work.left + frame.right - frame.left;
@@ -4074,61 +3623,49 @@ void CXiaoGongPDFDlg::OnGetMinMaxInfo(MINMAXINFO* lpMMI)
 	}
 }
 
-// 进入全屏模式
 void CXiaoGongPDFDlg::EnterFullscreen()
 {
 	if (m_isFullscreen)
 		return;
 
-#ifdef _DEBUG
-	TRACE(_T("进入全屏\n"));
-#endif
-
-	// 保存进入全屏前的最大化状态与窗口位置
 	m_wasMaximized = (IsZoomed() != FALSE);
 	GetWindowRect(&m_windowRect);
 
-	// ★★★ 保存当前缩放状态（含平移偏移、滚动位置、页码和实际缩放比例），用于退出全屏时恢复
-	m_savedZoomMode = m_zoomMode;
-	m_savedCustomZoom = m_customZoom;
-	m_savedPanOffset = CPoint(m_scrollPositionH, m_scrollPosition);
-	m_savedScrollPosition = m_scrollPosition;
-	m_savedUniformScale = m_uniformScale;
-	m_savedFullscreenPage = m_currentPage;
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (pDoc && pDoc->IsOpen())
+	{
+		m_savedZoomMode = pDoc->GetZoomMode();
+		m_savedCustomZoom = pDoc->GetCustomZoom();
+		m_savedPanOffset = CPoint(pDoc->GetHorizontalScrollPosition(), pDoc->GetScrollPosition());
+		m_savedScrollPosition = pDoc->GetScrollPosition();
+		m_savedUniformScale = pDoc->GetUniformScale();
+		m_savedFullscreenPage = pDoc->GetCurrentPage();
+	}
+	else
+	{
+		m_savedFullscreenPage = -1;
+	}
 
-	// 获取当前窗口所在显示器的完整边界（支持多显示器）
 	CRect monitorRect(0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
 	MONITORINFO monitorInfo = { sizeof(MONITORINFO) };
 	HMONITOR hMonitor = ::MonitorFromWindow(GetSafeHwnd(), MONITOR_DEFAULTTONEAREST);
 	if (::GetMonitorInfo(hMonitor, &monitorInfo))
-	{
 		monitorRect = monitorInfo.rcMonitor;
-	}
 
-	// ★★★ 先设置全屏标志，避免 ShowWindow/SetWindowPos 触发 OnSize 时重新布局控件
 	m_isFullscreen = true;
 	KillTimer(TIMER_ID_RESIZE_DEBOUNCE);
 
-	// 若进入全屏前处于最大化，先清除 WS_MAXIMIZE，避免退出全屏时 ShowWindow(SW_MAXIMIZE) 失效盖住任务栏
 	if (m_wasMaximized)
 		ShowWindow(SW_RESTORE);
 
-	// 移除窗口边框和标题栏
 	ModifyStyle(WS_CAPTION | WS_THICKFRAME, 0, SWP_FRAMECHANGED);
-
-	// 隐藏工具栏、标签页、缩略图和其他控件
 	SetControlsVisible(false);
 
-	// 调整窗口大小为当前所在显示器全屏
 	SetWindowPos(NULL, monitorRect.left, monitorRect.top,
 		monitorRect.Width(), monitorRect.Height(), SWP_NOZORDER);
 
-	// 在全屏模式下，只调整PDF预览控件大小为整个客户区
-	// ★★★ 不隐藏 m_pdfView：让旧位图保持可见直到新位图渲染完成后原子替换，避免主窗口背景短暂裸露。
 	if (m_pdfView.GetSafeHwnd())
-	{
 		m_pdfView.MoveWindow(0, 0, monitorRect.Width(), monitorRect.Height());
-	}
 	if (m_pdfVerticalScrollBar.GetSafeHwnd())
 		m_pdfVerticalScrollBar.ShowWindow(SW_HIDE);
 	if (m_pdfHorizontalScrollBar.GetSafeHwnd())
@@ -4136,65 +3673,48 @@ void CXiaoGongPDFDlg::EnterFullscreen()
 	if (m_pdfScrollCorner.GetSafeHwnd())
 		m_pdfScrollCorner.ShowWindow(SW_HIDE);
 
-	// ★★★ 重新渲染当前页面以适应新的窗口尺寸
-	if (m_doc && m_currentPage >= 0 && m_currentPage < m_totalPages)
+	if (pDoc && pDoc->IsOpen() && pDoc->GetCurrentPage() >= 0 && pDoc->GetCurrentPage() < pDoc->GetTotalPages())
 	{
-		// ★★★ 强制重置缩放模式，避免SetZoom的优化检查跳过渲染
-		m_zoomMode = ZOOM_CUSTOM;
-		m_customZoom = 0.5f;  // 设置一个不同的值
-
-		// ★★★ 进入全屏时强制使用适应页面模式，确保充分利用全屏空间
+		pDoc->SetZoom(0.5f, ZOOM_CUSTOM);
 		SetZoom(1.0f, ZOOM_FIT_PAGE);
 	}
 }
 
-// 退出全屏模式
 void CXiaoGongPDFDlg::ExitFullscreen()
 {
 	if (!m_isFullscreen)
 		return;
 
-#ifdef _DEBUG
-	TRACE(_T("退出全屏\n"));
-#endif
+	CPDFDocument* pDoc = GetActiveDocument();
+	const bool hasDoc = (pDoc != nullptr && pDoc->IsOpen() && pDoc->GetCurrentPage() >= 0);
+	const bool pageChangedInFullscreen = hasDoc &&
+		(m_savedFullscreenPage >= 0 && pDoc->GetCurrentPage() != m_savedFullscreenPage);
 
-	const bool pageChangedInFullscreen = (m_savedFullscreenPage >= 0 && m_currentPage != m_savedFullscreenPage);
-
-	// ★★★ 先恢复进入全屏前的缩放与滚动状态，避免随后布局触发的 OnSize 使用全屏的 ZOOM_FIT_PAGE 渲染
-	if (m_doc && m_currentPage >= 0)
+	if (hasDoc)
 	{
-		m_zoomMode = m_savedZoomMode;
-		m_customZoom = m_savedCustomZoom;
+		pDoc->RestoreReadingZoom(m_savedZoomMode, m_savedCustomZoom, m_savedUniformScale);
 		m_panOffset = CPoint(0, 0);
-		if (m_savedUniformScale > 0.0f)
-			m_uniformScale = m_savedUniformScale;
 		if (!pageChangedInFullscreen)
 		{
-			m_scrollPositionH = max(0, m_savedPanOffset.x);
-			m_scrollPosition = max(0, m_savedScrollPosition);
+			pDoc->SetHorizontalScrollPosition(max(0, m_savedPanOffset.x));
+			pDoc->SetScrollPosition(max(0, m_savedScrollPosition));
 		}
 		else
 		{
-			m_scrollPositionH = 0;
-			m_scrollPosition = 0;
+			pDoc->SetHorizontalScrollPosition(0);
+			pDoc->SetScrollPosition(0);
 		}
 	}
 
-	// 恢复窗口样式
 	ModifyStyle(0, WS_THICKFRAME, SWP_FRAMECHANGED);
-
-	// ★★★ 重设全屏标志，让 ShowWindow/SetWindowPos 触发的 OnSize 能正确布局控件
 	m_isFullscreen = false;
-
-	// 显示隐藏的控件
 	SetControlsVisible(true);
 
-	// 恢复窗口位置和大小：若进入全屏前是最大化，直接还原最大化；否则还原普通窗口
 	m_suppressResizeRender = true;
 	if (m_wasMaximized)
 	{
-		if (m_lastNormalWindowRect.Width() >= APP_MINWIDTH &&
-			m_lastNormalWindowRect.Height() >= APP_MINHEIGHT)
+		if (m_lastNormalWindowRect.Width() >= MinWindowWidth() &&
+			m_lastNormalWindowRect.Height() >= MinWindowHeight())
 		{
 			SetWindowPos(NULL, m_lastNormalWindowRect.left, m_lastNormalWindowRect.top,
 				m_lastNormalWindowRect.Width(), m_lastNormalWindowRect.Height(),
@@ -4213,23 +3733,24 @@ void CXiaoGongPDFDlg::ExitFullscreen()
 	}
 	m_suppressResizeRender = false;
 
-	// 取消 OnSize 可能残留的防抖定时器，防止 60ms 后覆盖已恢复的滚动位置
 	KillTimer(TIMER_ID_RESIZE_DEBOUNCE);
 
-	if (m_doc && m_currentPage >= 0)
+	if (hasDoc)
 	{
 		if (m_savedUniformScale > 0.0f)
-			m_uniformScale = m_savedUniformScale;
+			pDoc->SetUniformScale(m_savedUniformScale);
 		CalculatePagePositions(false);
 
 		CRect viewRect;
 		m_pdfView.GetClientRect(&viewRect);
-		const int maxScroll = max(0, m_totalScrollHeight - viewRect.Height());
-		if (pageChangedInFullscreen && m_currentPage < static_cast<int>(m_pageRowTops.size()))
-			m_scrollPosition = max(0, min(m_pageRowTops[m_currentPage], maxScroll));
+		const int maxScroll = max(0, m_layoutEngine.GetTotalScrollHeight() - viewRect.Height());
+		const auto& rowTops = m_layoutEngine.GetPageRowTops();
+		const int curPage = pDoc->GetCurrentPage();
+		if (pageChangedInFullscreen && curPage < static_cast<int>(rowTops.size()))
+			pDoc->SetScrollPosition(max(0, min(rowTops[curPage], maxScroll)));
 		else
-			m_scrollPosition = max(0, min(m_savedScrollPosition, maxScroll));
-		m_scrollPositionH = pageChangedInFullscreen ? 0 : max(0, m_savedPanOffset.x);
+			pDoc->SetScrollPosition(max(0, min(m_savedScrollPosition, maxScroll)));
+		pDoc->SetHorizontalScrollPosition(pageChangedInFullscreen ? 0 : max(0, m_savedPanOffset.x));
 
 		UpdateScrollBar();
 		RenderVisiblePages();
@@ -4238,124 +3759,54 @@ void CXiaoGongPDFDlg::ExitFullscreen()
 	}
 
 	m_savedFullscreenPage = -1;
-
-	// 确保窗口和所有控件更新
 	Invalidate(FALSE);
 	UpdateWindow();
 }
 
-// ============ 缩放状态管理函数 ============
-
-// 保存当前页面的缩放状态和平移位置
 void CXiaoGongPDFDlg::SaveCurrentPageZoomState()
 {
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc || m_currentPage < 0 || m_currentPage >= m_totalPages)
+	if (!pDoc || !pDoc->IsOpen())
+		return;
+	const int curPage = pDoc->GetCurrentPage();
+	if (curPage < 0 || curPage >= pDoc->GetTotalPages())
 		return;
 
-	pDoc->SetCurrentPage(m_currentPage);
-	pDoc->SetZoom(m_customZoom, m_zoomMode);
-	pDoc->SetPanOffset(CPoint(m_scrollPositionH, 0));
-	pDoc->SetCanDrag(m_canDrag);
+	pDoc->SetPanOffset(CPoint(pDoc->GetHorizontalScrollPosition(), 0));
 	pDoc->SaveCurrentPageZoomState();
-
-#ifdef _DEBUG
-	TRACE(_T("保存页面 %d 的状态: mode=%d, zoom=%.2f, scroll=(%d,%d)\n"),
-		m_currentPage, m_zoomMode, m_customZoom, m_scrollPositionH, m_scrollPosition);
-#endif
 }
 
-// 恢复指定页面的缩放状态和平移位置
 void CXiaoGongPDFDlg::RestorePageZoomState(int pageNumber)
 {
-	if (pageNumber < 0 || pageNumber >= m_totalPages)
-		return;
-
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc)
+	if (!pDoc || !pDoc->IsOpen() || pageNumber < 0 || pageNumber >= pDoc->GetTotalPages())
 		return;
 
 	pDoc->RestorePageZoomState(pageNumber);
-	m_zoomMode = pDoc->GetZoomMode();
-	if (m_zoomMode == ZOOM_FIT_PAGE || m_zoomMode == ZOOM_FIT_WIDTH)
+	const ZoomMode zMode = pDoc->GetZoomMode();
+	if (zMode == ZOOM_FIT_PAGE || zMode == ZOOM_FIT_WIDTH)
 	{
-		m_nextFitMode = m_zoomMode == ZOOM_FIT_PAGE ? ZOOM_FIT_WIDTH : ZOOM_FIT_PAGE;
+		m_nextFitMode = (zMode == ZOOM_FIT_PAGE) ? ZOOM_FIT_WIDTH : ZOOM_FIT_PAGE;
 		UpdateFitButton();
 	}
-	m_customZoom = pDoc->GetCustomZoom();
 	m_panOffset = CPoint(0, 0);
-	m_canDrag = pDoc->GetCanDrag();
-	m_zoom = (m_zoomMode == ZOOM_CUSTOM) ? m_customZoom : pDoc->GetZoom();
-
-#ifdef _DEBUG
-	TRACE(_T("恢复页面 %d 的状态: mode=%d, zoom=%.2f, scroll=(%d,%d)\n"),
-		pageNumber, m_zoomMode, m_customZoom, m_scrollPositionH, m_scrollPosition);
-#endif
 }
 
-// 获取页面缩放状态
-::PageZoomState CXiaoGongPDFDlg::GetPageZoomState(int pageNumber)
+::PageZoomState CXiaoGongPDFDlg::GetPageZoomState(int pageNumber) const
 {
-	CPDFDocument* pDoc = GetActiveDocument();
-	if (pDoc)
-	{
-		return pDoc->GetPageZoomState(pageNumber);
-	}
-	return ::PageZoomState();
+	const CPDFDocument* pDoc = GetActiveDocument();
+	return pDoc ? pDoc->GetPageZoomState(pageNumber) : ::PageZoomState();
 }
-
-// ============ 缩放功能实现 ============
 
 float CXiaoGongPDFDlg::GetCurrentZoomBaseForStep() const
 {
-	if (m_zoomMode == ZOOM_CUSTOM)
-		return m_customZoom;
-
-	CPDFDocument* pDoc = const_cast<CXiaoGongPDFDlg*>(this)->GetActiveDocument();
-	if (!pDoc || !m_pdfView.GetSafeHwnd())
-		return m_customZoom;
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || !m_pdfView.GetSafeHwnd())
+		return 1.0f;
 
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
-	if (viewRect.Width() <= 0 || viewRect.Height() <= 0)
-		return m_customZoom;
-
-	float maxRowPtWidth = pDoc->GetMaxPageWidth();
-	int rowGapPx = 0;
-	if (m_layoutMode == LAYOUT_TWO_PAGE_SPREAD && pDoc->HasPageBoundsCache())
-	{
-		maxRowPtWidth = 0.0f;
-		int idx = 0;
-		while (idx < m_totalPages)
-		{
-			int leftP = idx;
-			int rightP = -1;
-			GetLayoutRowPages(idx, leftP, rightP);
-			float wL = 0.0f, hL = 0.0f;
-			pDoc->GetPageBounds(leftP, wL, hL);
-			float rowW = wL;
-			if (rightP >= 0)
-			{
-				float wR = 0.0f, hR = 0.0f;
-				pDoc->GetPageBounds(rightP, wR, hR);
-				rowW += wR;
-			}
-			else
-			{
-				rowW += wL;
-			}
-			if (rowW > maxRowPtWidth)
-				maxRowPtWidth = rowW;
-			idx = (rightP >= 0) ? (rightP + 1) : (leftP + 1);
-		}
-		rowGapPx = SPREAD_GAP;
-	}
-	const int contentViewWidth = max(1, viewRect.Width() - 40 - rowGapPx);
-	const float baseScale = (maxRowPtWidth > 0.0f) ?
-		(static_cast<float>(contentViewWidth) / maxRowPtWidth * 0.95f) : 1.0f;
-	if (baseScale > 0.0f && m_uniformScale > 0.0f)
-		return m_uniformScale / baseScale;
-	return m_customZoom;
+	return m_layoutEngine.ComputeZoomBaseForStep(pDoc, viewRect.Size(), m_dpi);
 }
 
 void CXiaoGongPDFDlg::OnBtnZoomOut()
@@ -4383,7 +3834,7 @@ void CXiaoGongPDFDlg::UpdateFitButton()
 {
 	if (!m_btnFitPage.GetSafeHwnd())
 		return;
-	const bool fitPageNext = m_nextFitMode == ZOOM_FIT_PAGE;
+	const bool fitPageNext = (m_nextFitMode == ZOOM_FIT_PAGE);
 	m_btnFitPage.SetWindowText(fitPageNext ? _T("适页") : _T("适宽"));
 	m_btnFitPage.SetToolTipText(fitPageNext ? _T("适合页面") : _T("适合宽度"));
 }
@@ -4400,15 +3851,16 @@ void CXiaoGongPDFDlg::OnBtnMore()
 	if (!menu.CreatePopupMenu())
 		return;
 
-	if (!m_recentFiles.empty())
+	const auto& recentFiles = m_sessionStore.GetRecentFiles();
+	if (!recentFiles.empty())
 	{
 		CMenu recent;
 		if (recent.CreatePopupMenu())
 		{
-			const int count = min(static_cast<int>(m_recentFiles.size()), RECENT_FILE_NUMS);
+			const int count = min(static_cast<int>(recentFiles.size()), RECENT_FILE_NUMS);
 			for (int i = 0; i < count; ++i)
 			{
-				CString fileName = m_recentFiles[i];
+				CString fileName = recentFiles[i];
 				const int slash = max(fileName.ReverseFind(_T('\\')), fileName.ReverseFind(_T('/')));
 				if (slash >= 0)
 					fileName = fileName.Mid(slash + 1);
@@ -4425,14 +3877,16 @@ void CXiaoGongPDFDlg::OnBtnMore()
 			}
 		}
 	}
-	// 窗口压缩时自动隐藏的工具栏功能同步收纳到“更多”菜单中
+
+	const CPDFDocument* pDoc = GetActiveDocument();
+	const bool hasDoc = (pDoc != nullptr && pDoc->IsOpen() && pDoc->GetTotalPages() > 0);
 	bool hasOverflowItems = false;
 	auto appendOverflowItem = [&](UINT flags, UINT_PTR id, LPCTSTR label)
 	{
 		menu.AppendMenu(MF_STRING | flags, id, label);
 		hasOverflowItems = true;
 	};
-	const UINT docFlag = (m_doc && m_totalPages > 0) ? 0 : MF_GRAYED;
+	const UINT docFlag = hasDoc ? 0 : MF_GRAYED;
 	if (m_btnOpen.GetSafeHwnd() && !m_btnOpen.IsWindowVisible())
 		appendOverflowItem(0, ID_MENU_OPEN, _T("打开"));
 	if (m_btnOutline.GetSafeHwnd() && !m_btnOutline.IsWindowVisible())
@@ -4464,14 +3918,14 @@ void CXiaoGongPDFDlg::OnBtnMore()
 	if (hasOverflowItems)
 		menu.AppendMenu(MF_SEPARATOR);
 
-	// 页面视图模式子菜单（单页连续 / 双页并排）
+	const PageLayoutMode curLayout = pDoc ? pDoc->GetLayoutMode() : LAYOUT_SINGLE_CONTINUOUS;
 	CMenu layoutMenu;
 	if (layoutMenu.CreatePopupMenu())
 	{
 		layoutMenu.AppendMenu(MF_STRING | docFlag, ID_MENU_LAYOUT_SINGLE, _T("单页连续视图"));
 		layoutMenu.AppendMenu(MF_STRING | docFlag, ID_MENU_LAYOUT_TWO_PAGE, _T("双页并排视图"));
 		layoutMenu.CheckMenuRadioItem(ID_MENU_LAYOUT_SINGLE, ID_MENU_LAYOUT_TWO_PAGE,
-			ID_MENU_LAYOUT_SINGLE + static_cast<int>(m_layoutMode), MF_BYCOMMAND);
+			ID_MENU_LAYOUT_SINGLE + static_cast<int>(curLayout), MF_BYCOMMAND);
 		if (menu.AppendMenu(MF_POPUP, reinterpret_cast<UINT_PTR>(layoutMenu.GetSafeHmenu()),
 			_T("页面视图")))
 		{
@@ -4483,10 +3937,11 @@ void CXiaoGongPDFDlg::OnBtnMore()
 	if (readingMenu.CreatePopupMenu())
 	{
 		readingMenu.AppendMenu(MF_STRING, ID_MENU_READING_NORMAL, _T("正常"));
-		readingMenu.AppendMenu(MF_STRING, ID_MENU_READING_NIGHT, _T("夜间"));
+		readingMenu.AppendMenu(MF_STRING, ID_MENU_READING_NIGHT, _T("夜间（智能保色）"));
+		readingMenu.AppendMenu(MF_STRING, ID_MENU_READING_DARK_SOFT, _T("深色柔和（保留原色）"));
 		readingMenu.AppendMenu(MF_STRING, ID_MENU_READING_EYE, _T("护眼"));
-		readingMenu.CheckMenuRadioItem(ID_MENU_READING_NORMAL, ID_MENU_READING_EYE,
-			ID_MENU_READING_NORMAL + m_readingMode, MF_BYCOMMAND);
+		readingMenu.CheckMenuRadioItem(ID_MENU_READING_NORMAL, ID_MENU_READING_DARK_SOFT,
+			ID_MENU_READING_NORMAL + static_cast<int>(m_readingMode), MF_BYCOMMAND);
 		if (menu.AppendMenu(MF_POPUP, reinterpret_cast<UINT_PTR>(readingMenu.GetSafeHmenu()),
 			_T("阅读模式")))
 		{
@@ -4512,7 +3967,7 @@ void CXiaoGongPDFDlg::OnBtnMore()
 
 void CXiaoGongPDFDlg::OnReadingMode(UINT nID)
 {
-	if (nID < ID_MENU_READING_NORMAL || nID > ID_MENU_READING_EYE)
+	if (nID < ID_MENU_READING_NORMAL || nID > ID_MENU_READING_DARK_SOFT)
 		return;
 	ApplyReadingMode(static_cast<ReadingMode>(nID - ID_MENU_READING_NORMAL));
 	AfxGetApp()->WriteProfileInt(_T("Appearance"), _T("ReadingMode"), m_readingMode);
@@ -4522,12 +3977,18 @@ void CXiaoGongPDFDlg::ApplyReadingMode(ReadingMode mode)
 {
 	m_readingMode = mode;
 	m_pdfView.SetReadingMode(mode);
-	const bool dark = mode == READING_NIGHT;
+	const bool dark = IsDarkReadingMode(mode);
 	m_pdfVerticalScrollBar.SetDark(dark);
 	m_pdfHorizontalScrollBar.SetDark(dark);
 	m_sidebarHeader.SetDark(dark);
 	m_thumbnailListWnd.SetDark(dark);
 	m_annotListWnd.SetDark(dark);
+	if (m_thumbnailListWnd.GetSafeHwnd() && m_thumbnailListWnd.IsWindowVisible())
+	{
+		m_thumbnailListWnd.Invalidate(FALSE);
+		m_thumbnailListWnd.TriggerVisibleRender();
+	}
+
 	const COLORREF tab = dark ? RGB(36, 39, 43) : RGB(230, 238, 253);
 	const COLORREF toolbar = dark ? RGB(39, 43, 47) : RGB(255, 255, 255);
 	const COLORREF hover = dark ? RGB(55, 65, 72) : RGB(236, 244, 255);
@@ -4590,7 +4051,6 @@ void CXiaoGongPDFDlg::ApplyReadingMode(ReadingMode mode)
 	m_btnCloseWindow.SetColors(tab, RGB(232, 38, 51), RGB(192, 25, 38));
 	m_btnCloseWindow.SetTextColor(text);
 
-	// Windows 10 1809 used attribute 19; newer builds use 20.
 	BOOL enabled = dark ? TRUE : FALSE;
 	if (FAILED(DwmSetWindowAttribute(GetSafeHwnd(), 20, &enabled, sizeof(enabled))))
 		DwmSetWindowAttribute(GetSafeHwnd(), 19, &enabled, sizeof(enabled));
@@ -4606,16 +4066,13 @@ void CXiaoGongPDFDlg::ApplyReadingMode(ReadingMode mode)
 	if (m_searchMatchCount.GetSafeHwnd()) m_searchMatchCount.Invalidate(FALSE);
 	if (m_pdfScrollCorner.GetSafeHwnd()) m_pdfScrollCorner.Invalidate(FALSE);
 
-	// 夜间/护眼/普通模式切换后从缓存重新合成页面位图，避免背景二次反色或旧反色残留
-	if (m_doc && m_totalPages > 0 && m_pdfView.GetSafeHwnd())
-	{
+	if (HasActiveOpenDocument() && m_pdfView.GetSafeHwnd())
 		RenderVisiblePages();
-	}
 }
 
 void CXiaoGongPDFDlg::UpdateOutlineButtonColors()
 {
-	const bool dark = m_readingMode == READING_NIGHT;
+	const bool dark = IsDarkReadingMode(m_readingMode);
 	m_btnOutline.SetColors(
 		m_outlineVisible ? (dark ? RGB(65, 82, 88) : RGB(221, 235, 252)) :
 			(dark ? RGB(39, 43, 47) : RGB(255, 255, 255)),
@@ -4627,9 +4084,9 @@ void CXiaoGongPDFDlg::UpdateSnapshotButtonColors()
 {
 	if (!m_btnSnapshot.GetSafeHwnd())
 		return;
-	const bool dark = m_readingMode == READING_NIGHT;
+	const bool dark = IsDarkReadingMode(m_readingMode);
 	m_btnSnapshot.SetColors(
-		m_isAreaCaptureMode ? (dark ? RGB(65, 82, 88) : RGB(221, 235, 252)) :
+		m_areaCapture.IsActive() ? (dark ? RGB(65, 82, 88) : RGB(221, 235, 252)) :
 			(dark ? RGB(39, 43, 47) : RGB(255, 255, 255)),
 		dark ? RGB(55, 65, 72) : RGB(236, 244, 255),
 		dark ? RGB(69, 82, 91) : RGB(219, 235, 255));
@@ -4639,8 +4096,9 @@ void CXiaoGongPDFDlg::UpdatePageLayoutButton()
 {
 	if (!m_btnPageLayout.GetSafeHwnd())
 		return;
-	const bool dark = m_readingMode == READING_NIGHT;
-	const bool twoPageActive = (m_layoutMode == LAYOUT_TWO_PAGE_SPREAD);
+	const bool dark = IsDarkReadingMode(m_readingMode);
+	const CPDFDocument* pDoc = GetActiveDocument();
+	const bool twoPageActive = (pDoc && pDoc->GetLayoutMode() == LAYOUT_TWO_PAGE_SPREAD);
 	m_btnPageLayout.SetIconGlyph(twoPageActive ? 0xE89A : 0xE7C3);
 	m_btnPageLayout.SetToolTipText(twoPageActive ?
 		_T("当前：双页并排视图（点击切换为单页连续）") :
@@ -4658,8 +4116,8 @@ void CXiaoGongPDFDlg::UpdateAnnotateButtonColors()
 {
 	if (!m_btnAnnotate.GetSafeHwnd())
 		return;
-	const bool dark = m_readingMode == READING_NIGHT;
-	CPDFDocument* pDoc = GetActiveDocument();
+	const bool dark = IsDarkReadingMode(m_readingMode);
+	const CPDFDocument* pDoc = GetActiveDocument();
 	const bool hasDirty = (pDoc && pDoc->HasUnsavedAnnotations());
 	m_btnAnnotate.SetColors(
 		hasDirty ? (dark ? RGB(65, 82, 88) : RGB(221, 235, 252)) :
@@ -4674,7 +4132,7 @@ void CXiaoGongPDFDlg::UpdateDocumentDirtyTitle()
 	UpdateTabControl();
 	if (m_tabCtrl.GetSafeHwnd())
 		m_tabCtrl.Invalidate(FALSE);
-	if (CPDFDocument* pDoc = GetActiveDocument())
+	if (const CPDFDocument* pDoc = GetActiveDocument())
 	{
 		CString title;
 		title.Format(pDoc->HasUnsavedAnnotations() ?
@@ -4702,108 +4160,77 @@ void CXiaoGongPDFDlg::OnBtnCloseWindow()
 
 void CXiaoGongPDFDlg::SetZoom(float zoom, ZoomMode mode)
 {
-#ifdef _DEBUG
-	TRACE(_T("SetZoom() : zoom=%.2f, mode=%d\n"), zoom, mode);
-#endif
-
-	if (!m_doc || m_totalPages <= 0)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 		return;
+
 	if (!m_isFullscreen && (mode == ZOOM_FIT_PAGE || mode == ZOOM_FIT_WIDTH))
 	{
-		m_nextFitMode = mode == ZOOM_FIT_PAGE ? ZOOM_FIT_WIDTH : ZOOM_FIT_PAGE;
+		m_nextFitMode = (mode == ZOOM_FIT_PAGE) ? ZOOM_FIT_WIDTH : ZOOM_FIT_PAGE;
 		UpdateFitButton();
 	}
 
-	// ★★★ 如果缩放值和模式都没有变化，直接返回，避免不必要的重新渲染
-	if (m_zoomMode == mode && fabs(m_customZoom - zoom) < 0.001f)
-	{
-#ifdef _DEBUG
-		TRACE(_T("SetZoom() : 缩放未改变，跳过渲染\n"));
-#endif
+	if (pDoc->GetZoomMode() == mode && fabs(pDoc->GetCustomZoom() - zoom) < 0.001f)
 		return;
-	}
 
-	m_zoomMode = mode;
-	m_customZoom = zoom;
+	pDoc->SetZoom(zoom, mode);
 	ClearActiveCaptureRect();
 
-	// ★★★ 切换缩放模式时重置平移偏移量
 	if (mode != ZOOM_CUSTOM)
-	{
 		ResetPanOffset();
-	}
 
-	// ★★★ 全屏模式下不覆盖用户原本保存的单页缩放状态
 	if (!m_isFullscreen)
-	{
 		SaveCurrentPageZoomState();
-	}
 
-	// 保存当前的滚动位置比例（相对于总高度）
 	float scrollRatio = 0.0f;
-	if (m_totalScrollHeight > 0)
-	{
-		scrollRatio = (float)m_scrollPosition / m_totalScrollHeight;
-	}
+	const int oldTotalH = m_layoutEngine.GetTotalScrollHeight();
+	if (oldTotalH > 0)
+		scrollRatio = static_cast<float>(pDoc->GetScrollPosition()) / oldTotalH;
 
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
 
-	// 重新计算所有页面位置与统一缩放比例
 	CalculatePagePositions();
 
-	// 恢复滚动位置（按比例）
-	if (m_totalScrollHeight > 0)
+	const int newTotalH = m_layoutEngine.GetTotalScrollHeight();
+	if (newTotalH > 0)
 	{
-		m_scrollPosition = (int)(scrollRatio * m_totalScrollHeight);
-
-		// 限制范围
-		int maxScroll = m_totalScrollHeight - viewRect.Height();
-		if (maxScroll < 0) maxScroll = 0;
-		if (m_scrollPosition > maxScroll) m_scrollPosition = maxScroll;
-		if (m_scrollPosition < 0) m_scrollPosition = 0;
+		const int maxScroll = max(0, newTotalH - viewRect.Height());
+		const int nextPos = max(0, min(static_cast<int>(scrollRatio * newTotalH), maxScroll));
+		pDoc->SetScrollPosition(nextPos);
 	}
 
-	// 更新滚动条并重新渲染可见页面
 	UpdateScrollBar();
 	RenderVisiblePages();
-
-	// 更新状态栏
 	UpdateStatusBar();
 }
 
-// ============ 占位函数实现（其他功能） ============
-
 void CXiaoGongPDFDlg::onMenuPrint()
 {
-#ifdef _DEBUG
-	TRACE(_T("onMenuPrint()\n"));
-#endif
-
-	if (!m_doc || m_totalPages <= 0)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		MessageBox(_T("请先打开PDF文档"), _T("提示"), MB_OK | MB_ICONINFORMATION);
 		return;
 	}
 
-	// 打印对话框与打印循环期间挂起外部文件变化通知，避免 m_doc/m_totalPages 在打印期间变化
 	ScopedFileWatchSuspend suspendFileWatch(this);
 
-	// 创建自定义打印对话框
-	CCustomPrintDlg printDlg(m_totalPages, this);
-
+	CCustomPrintDlg printDlg(pDoc->GetTotalPages(), this);
 	if (printDlg.DoModal() == IDOK)
 	{
-		if (!m_doc || m_totalPages <= 0)
+		pDoc = GetActiveDocument();
+		if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 		{
 			MessageBox(_T("文档已关闭或不可用，打印已取消。"), _T("提示"), MB_OK | MB_ICONINFORMATION);
 			return;
 		}
 
+		const int docTotalPages = pDoc->GetTotalPages();
 		if (!printDlg.m_bPrintAll)
 		{
-			printDlg.m_pageFrom = max(1, min(printDlg.m_pageFrom, m_totalPages));
-			printDlg.m_pageTo = max(1, min(printDlg.m_pageTo, m_totalPages));
+			printDlg.m_pageFrom = max(1, min(printDlg.m_pageFrom, docTotalPages));
+			printDlg.m_pageTo = max(1, min(printDlg.m_pageTo, docTotalPages));
 			if (printDlg.m_pageFrom > printDlg.m_pageTo)
 			{
 				MessageBox(_T("打印页码范围无效，请重试。"), _T("提示"), MB_OK | MB_ICONWARNING);
@@ -4811,7 +4238,7 @@ void CXiaoGongPDFDlg::onMenuPrint()
 			}
 		}
 
-		const std::vector<int> pagesToPrint = printDlg.BuildSelectedPages(m_totalPages);
+		const std::vector<int> pagesToPrint = printDlg.BuildSelectedPages(docTotalPages);
 		if (pagesToPrint.empty())
 		{
 			MessageBox(_T("所选页码范围内没有符合奇偶页筛选条件的页面。"),
@@ -4819,7 +4246,6 @@ void CXiaoGongPDFDlg::onMenuPrint()
 			return;
 		}
 
-		// 份数与逐份/逐页顺序由应用层循环精确控制，强制驱动侧 dmCopies = 1 防止份数倍增
 		DEVMODE* pDevMode = printDlg.GetDevMode();
 		if (pDevMode)
 		{
@@ -4827,7 +4253,6 @@ void CXiaoGongPDFDlg::onMenuPrint()
 			pDevMode->dmCopies = 1;
 		}
 
-		// 获取打印机DC
 		HDC hPrinterDC = CreateDC(NULL, printDlg.m_printerName, NULL, pDevMode);
 		if (!hPrinterDC)
 		{
@@ -4835,21 +4260,15 @@ void CXiaoGongPDFDlg::onMenuPrint()
 			return;
 		}
 
-		// 创建打印DC
 		CDC dcPrint;
 		dcPrint.Attach(hPrinterDC);
+		const int horRes = dcPrint.GetDeviceCaps(HORZRES);
+		const int verRes = dcPrint.GetDeviceCaps(VERTRES);
 
-		// 获取打印机信息
-		int horRes = dcPrint.GetDeviceCaps(HORZRES);  // 打印机水平分辨率
-		int verRes = dcPrint.GetDeviceCaps(VERTRES);  // 打印机垂直分辨率
-
-		// 准备打印文档信息
-		DOCINFO di;
-		memset(&di, 0, sizeof(DOCINFO));
+		DOCINFO di = {};
 		di.cbSize = sizeof(DOCINFO);
 		di.lpszDocName = _T("小龚PDF阅读器 打印");
 
-		// 开始打印文档
 		if (dcPrint.StartDoc(&di) < 0)
 		{
 			MessageBox(_T("无法开始打印"), _T("错误"), MB_OK | MB_ICONERROR);
@@ -4857,7 +4276,6 @@ void CXiaoGongPDFDlg::onMenuPrint()
 			return;
 		}
 
-		// 确定要打印的页面列表（已按奇偶页筛选与正/逆序排列生成）
 		CProgressDlg progress(this);
 		progress.SetLoadCancelNotification(false);
 		if (!progress.Create(IDD_PROGRESS_DIALOG, this))
@@ -4872,6 +4290,7 @@ void CXiaoGongPDFDlg::onMenuPrint()
 		progress.ShowWindow(SW_SHOW);
 		EnableWindow(FALSE);
 		progress.EnableWindow(TRUE);
+
 		long long completedPages = 0;
 		const long long totalPagesToPrint =
 			static_cast<long long>(pagesToPrint.size()) * printDlg.m_copies;
@@ -4882,9 +4301,11 @@ void CXiaoGongPDFDlg::onMenuPrint()
 				completedPages + 1, totalPagesToPrint);
 			progress.SetStatus(status);
 			progress.UpdateWindow();
-			if (!PrintPDFPageToDC(dcPrint, m_ctx, m_doc, pageNum,
-				GetPageRotation(pageNum), m_renderLock, horRes, verRes))
+			if (!PrintPDFPageToDC(dcPrint, pDoc->GetContext(), pDoc->GetDocument(), pageNum,
+				pDoc->GetPageRotation(pageNum), m_renderLock, horRes, verRes))
+			{
 				return false;
+			}
 			++completedPages;
 			progress.SetProgress(static_cast<int>(completedPages * 100LL / totalPagesToPrint));
 			MSG message;
@@ -4905,19 +4326,15 @@ void CXiaoGongPDFDlg::onMenuPrint()
 			SetActiveWindow();
 		};
 
-		// 显示进度
 		bool failed = false;
 		int failedPage = -1;
 		bool cancelled = false;
 
 		try
 		{
-			// 如果需要自动分页，处理多份打印
-			int totalCopies = printDlg.m_copies;
-
+			const int totalCopies = printDlg.m_copies;
 			if (printDlg.m_bCollate)
 			{
-				// 自动分页：逐份按序输出
 				for (int copy = 0; copy < totalCopies && !failed; copy++)
 				{
 					for (int pageNum : pagesToPrint)
@@ -4925,13 +4342,13 @@ void CXiaoGongPDFDlg::onMenuPrint()
 						if (failed)
 							break;
 						failed = !printPage(pageNum);
-						if (failed) failedPage = pageNum;
+						if (failed)
+							failedPage = pageNum;
 					}
 				}
 			}
 			else
 			{
-				// 不自动分页：逐页按份输出
 				for (int pageNum : pagesToPrint)
 				{
 					if (failed)
@@ -4939,7 +4356,8 @@ void CXiaoGongPDFDlg::onMenuPrint()
 					for (int copy = 0; copy < totalCopies && !failed; copy++)
 					{
 						failed = !printPage(pageNum);
-						if (failed) failedPage = pageNum;
+						if (failed)
+							failedPage = pageNum;
 					}
 				}
 			}
@@ -4957,9 +4375,13 @@ void CXiaoGongPDFDlg::onMenuPrint()
 				}
 			}
 			else if (dcPrint.EndDoc() < 0)
+			{
 				MessageBox(_T("打印机未能完成任务。"), _T("错误"), MB_OK | MB_ICONERROR);
+			}
 			else
+			{
 				MessageBox(_T("打印任务已发送到打印机"), _T("提示"), MB_OK | MB_ICONINFORMATION);
+			}
 		}
 		catch (...)
 		{
@@ -4972,26 +4394,23 @@ void CXiaoGongPDFDlg::onMenuPrint()
 		dcPrint.DeleteDC();
 	}
 }
+
 void CXiaoGongPDFDlg::onMenuRecentFile(UINT nID)
 {
-#ifdef _DEBUG
-	TRACE(_T("onMenuRecentFile() : ID=%d\n"), nID);
-#endif
-
 	OpenRecentFileAt(static_cast<int>(nID - ID_MENU_RECENT_FILE_1));
 }
 
 void CXiaoGongPDFDlg::OpenRecentFileAt(int index)
 {
-	if (index < 0 || index >= static_cast<int>(m_recentFiles.size()))
+	const auto& recent = m_sessionStore.GetRecentFiles();
+	if (index < 0 || index >= static_cast<int>(recent.size()))
 		return;
 
-	const CString filePath = m_recentFiles[index];
+	const CString filePath = recent[index];
 	if (!PdfPathFileExists(filePath))
 	{
 		MessageBox(_T("文件不存在或已被删除"), _T("错误"), MB_OK | MB_ICONERROR);
-		m_recentFiles.erase(m_recentFiles.begin() + index);
-		SaveRecentFiles();
+		m_sessionStore.RemoveRecentFileAt(index);
 		if (m_documents.empty() && m_pdfView.GetSafeHwnd())
 			m_pdfView.Invalidate(FALSE);
 		return;
@@ -5002,148 +4421,40 @@ void CXiaoGongPDFDlg::OpenRecentFileAt(int index)
 
 void CXiaoGongPDFDlg::RemoveRecentFileAt(int index)
 {
-	if (index < 0 || index >= static_cast<int>(m_recentFiles.size()))
-		return;
-
-	m_recentFiles.erase(m_recentFiles.begin() + index);
-	SaveRecentFiles();
-	if (m_documents.empty() && m_pdfView.GetSafeHwnd())
+	if (m_sessionStore.RemoveRecentFileAt(index) &&
+		m_documents.empty() && m_pdfView.GetSafeHwnd())
+	{
 		m_pdfView.Invalidate(FALSE);
+	}
 }
 
 void CXiaoGongPDFDlg::ClearRecentFiles()
 {
-	if (m_recentFiles.empty())
-		return;
-
-	m_recentFiles.clear();
-	SaveRecentFiles();
-	if (m_documents.empty() && m_pdfView.GetSafeHwnd())
+	if (m_sessionStore.ClearRecentFiles() &&
+		m_documents.empty() && m_pdfView.GetSafeHwnd())
+	{
 		m_pdfView.Invalidate(FALSE);
+	}
 }
-
 
 void CXiaoGongPDFDlg::LoadRecentFiles()
 {
-#ifdef _DEBUG
-	TRACE(_T("LoadRecentFiles()\n"));
-#endif
-
-	m_recentFiles.clear();
-
-	// 从注册表加载最近文件列表
-	// 注册表路径: HKEY_CURRENT_USER\Software\XiaoGongPDF\RecentFiles
-	CRegKey regKey;
-	LONG result = regKey.Open(HKEY_CURRENT_USER, _T("Software\\XiaoGongPDF\\RecentFiles"), KEY_READ);
-
-	if (result == ERROR_SUCCESS)
-	{
-		bool skippedMissing = false;
-		// 读取最多 RECENT_FILE_NUMS 个最近文件
-		for (int i = 0; i < RECENT_FILE_NUMS; i++)
-		{
-			CString valueName;
-			valueName.Format(_T("File%d"), i);
-
-			ULONG charCount = 0;
-			if (regKey.QueryStringValue(valueName, nullptr, &charCount) == ERROR_SUCCESS &&
-				charCount > 1 && charCount <= 32768)
-			{
-				std::vector<TCHAR> filePathBuf(static_cast<size_t>(charCount) + 1, _T('\0'));
-				ULONG readChars = charCount + 1;
-				if (regKey.QueryStringValue(valueName, filePathBuf.data(), &readChars) == ERROR_SUCCESS &&
-					filePathBuf[0] != _T('\0'))
-				{
-					CString fullRecentPath(filePathBuf.data());
-					if (PdfPathFileExists(fullRecentPath))
-					{
-						m_recentFiles.push_back(fullRecentPath);
-					}
-					else
-					{
-						skippedMissing = true;
-					}
-				}
-			}
-		}
-
-		regKey.Close();
-		if (skippedMissing)
-			SaveRecentFiles();
-	}
+	m_sessionStore.LoadRecentFiles();
 }
 
 void CXiaoGongPDFDlg::SaveRecentFiles()
 {
-#ifdef _DEBUG
-	TRACE(_T("SaveRecentFiles()\n"));
-#endif
-
-	// 保存最近文件列表到注册表
-	CRegKey regKey;
-	LONG result = regKey.Create(HKEY_CURRENT_USER, _T("Software\\XiaoGongPDF\\RecentFiles"));
-
-	if (result == ERROR_SUCCESS)
-	{
-		// 保存最近文件（数量由 RECENT_FILE_NUMS 定义）
-		int count = min((int)m_recentFiles.size(), RECENT_FILE_NUMS);
-		for (int i = 0; i < count; i++)
-		{
-			CString valueName;
-			valueName.Format(_T("File%d"), i);
-			regKey.SetStringValue(valueName, m_recentFiles[i]);
-		}
-		// 清理多余的旧尾部项，防止已删除记录重启后残留复活
-		for (int i = count; i < RECENT_FILE_NUMS; i++)
-		{
-			CString valueName;
-			valueName.Format(_T("File%d"), i);
-			regKey.DeleteValue(valueName);
-		}
-
-		regKey.Close();
-	}
+	m_sessionStore.SaveRecentFiles();
 }
 
 void CXiaoGongPDFDlg::AddRecentFile(const CString& filePath)
 {
-#ifdef _DEBUG
-	TRACE(_T("AddRecentFile() : %s\n"), filePath.GetString());
-#endif
-
-	// 如果文件已存在，先移除
-	for (auto it = m_recentFiles.begin(); it != m_recentFiles.end(); ++it)
-	{
-		if (it->CompareNoCase(filePath) == 0)
-		{
-			m_recentFiles.erase(it);
-			break;
-		}
-	}
-
-	// 添加到列表开头
-	m_recentFiles.insert(m_recentFiles.begin(), filePath);
-
-	// 保持最近文件数量限制（由 RECENT_FILE_NUMS 定义）
-	if (m_recentFiles.size() > RECENT_FILE_NUMS)
-	{
-		m_recentFiles.resize(RECENT_FILE_NUMS);
-	}
-
-	// 保存到注册表
-	SaveRecentFiles();
-
+	m_sessionStore.AddRecentFile(filePath);
 }
 
 void CXiaoGongPDFDlg::OnDropFiles(HDROP hDropInfo)
 {
-#ifdef _DEBUG
-	TRACE(_T("OnDropFiles()\n"));
-#endif
-
-	// 获取拖放的文件数量
-	UINT fileCount = DragQueryFile(hDropInfo, 0xFFFFFFFF, NULL, 0);
-
+	const UINT fileCount = DragQueryFile(hDropInfo, 0xFFFFFFFF, NULL, 0);
 	if (fileCount > 0)
 	{
 		std::vector<CString> pdfPaths;
@@ -5166,25 +4477,16 @@ void CXiaoGongPDFDlg::OnDropFiles(HDROP hDropInfo)
 		}
 
 		if (!pdfPaths.empty())
-		{
-			// 全部拖入的 PDF 都打开：首个正常加载，其余排队进入新标签页
 			OpenMultiplePdfFiles(pdfPaths);
-		}
 		else if (rejectedCount > 0)
-		{
 			MessageBox(_T("请拖放PDF文件"), _T("提示"), MB_OK | MB_ICONINFORMATION);
-		}
 	}
 
 	DragFinish(hDropInfo);
 }
 
-// ============ 进程间通信：接收新打开的PDF文件路径 ============
-
 BOOL CXiaoGongPDFDlg::OnCopyData(CWnd* pWnd, COPYDATASTRUCT* pCopyDataStruct)
 {
-	// dwData == 1：单个以 '\0' 结尾的路径（兼容旧实例）
-	// dwData == 2：多字符串，每个路径以 '\0' 结尾，整体再以一个 '\0' 收尾
 	if (pCopyDataStruct && pCopyDataStruct->lpData != nullptr &&
 		pCopyDataStruct->cbData >= sizeof(TCHAR) &&
 		(pCopyDataStruct->dwData == 1 || pCopyDataStruct->dwData == 2))
@@ -5200,7 +4502,7 @@ BOOL CXiaoGongPDFDlg::OnCopyData(CWnd* pWnd, COPYDATASTRUCT* pCopyDataStruct)
 			while (index + length < totalChars && rawChars[index + length] != _T('\0'))
 				++length;
 			if (length == 0)
-				break;  // 空字符串：多字符串列表结束
+				break;
 
 			CString filePath(rawChars + index, static_cast<int>(length));
 			filePath.Trim();
@@ -5209,7 +4511,7 @@ BOOL CXiaoGongPDFDlg::OnCopyData(CWnd* pWnd, COPYDATASTRUCT* pCopyDataStruct)
 
 			index += length + 1;
 			if (pCopyDataStruct->dwData == 1)
-				break;  // 单路径格式只取第一个
+				break;
 		}
 
 		if (!paths.empty())
@@ -5222,8 +4524,6 @@ BOOL CXiaoGongPDFDlg::OnCopyData(CWnd* pWnd, COPYDATASTRUCT* pCopyDataStruct)
 	return CDialogEx::OnCopyData(pWnd, pCopyDataStruct);
 }
 
-// 批量打开：第一个文件走正常加载流程（显示进度窗口），
-// 其余排入标签页恢复队列，由 OpenNextRestoredTab 在线程完成时逐个启动。
 void CXiaoGongPDFDlg::OpenMultiplePdfFiles(const std::vector<CString>& paths)
 {
 	if (paths.empty() || m_closePending)
@@ -5233,8 +4533,6 @@ void CXiaoGongPDFDlg::OpenMultiplePdfFiles(const std::vector<CString>& paths)
 	if (paths.size() == 1)
 		return;
 
-	// 上一轮恢复队列已消费完（游标停在末尾）时必须重置，
-	// 否则新入队路径落在游标之前，永远不会被 OpenNextRestoredTab 取到。
 	if (m_sessionRestoreIndex >= m_sessionRestorePaths.size())
 	{
 		m_sessionRestorePaths.clear();
@@ -5242,8 +4540,6 @@ void CXiaoGongPDFDlg::OpenMultiplePdfFiles(const std::vector<CString>& paths)
 		m_sessionActivePath.Empty();
 	}
 
-	// 规范化后再入队：OpenPDFInNewTab 内部按规范化路径去重，
-	// 避免同一文件以不同写法被并发加载两次。
 	for (size_t i = 1; i < paths.size(); ++i)
 		m_sessionRestorePaths.push_back(FullPathForComparison(paths[i]));
 	OpenNextRestoredTab();
@@ -5253,34 +4549,14 @@ void CXiaoGongPDFDlg::OpenMultiplePdfFiles(const std::vector<CString>& paths)
 
 void CXiaoGongPDFDlg::InitializeTabControl()
 {
-#ifdef _DEBUG
-	TRACE(_T("InitializeTabControl()\n"));
-	TRACE(_T("标签页控件句柄: %p\n"), m_tabCtrl.GetSafeHwnd());
-#endif
-
 	if (!m_tabCtrl.GetSafeHwnd())
-	{
-#ifdef _DEBUG
-		TRACE(_T("错误: 标签页控件句柄无效!\n"));
-#endif
 		return;
-	}
 
-	// 配置标签页控件
-	m_tabCtrl.EnableCloseButton(TRUE);  // 启用关闭按钮
-	m_tabCtrl.SetTabHeight(TITLE_BAR_HEIGHT);
+	m_tabCtrl.EnableCloseButton(TRUE);
+	m_tabCtrl.SetTabHeight(TitleBarHeight());
 	m_tabCtrl.SetColors(RGB(240, 244, 248), RGB(225, 234, 244), RGB(255, 255, 255));
-
-	// 所有标签页使用相同宽度
 	m_tabCtrl.ModifyStyle(0, TCS_SCROLLOPPOSITE | TCS_TOOLTIPS | TCS_FIXEDWIDTH);
-
 	UpdateTabWidth();
-
-#ifdef _DEBUG
-	TRACE(_T("现代化标签页控件初始化完成\n"));
-#endif
-
-	// 确保标签页可见
 	m_tabCtrl.ShowWindow(SW_SHOW);
 }
 
@@ -5293,63 +4569,29 @@ void CXiaoGongPDFDlg::UpdateTabWidth()
 	m_tabCtrl.GetClientRect(&rect);
 	const int tabCount = max(1, m_tabCtrl.GetItemCount());
 	const int tabWidth = m_tabCtrl.CalculateTabWidth(rect.Width(), tabCount);
-	m_tabCtrl.SendMessage(TCM_SETITEMSIZE, 0, MAKELPARAM(tabWidth, TITLE_BAR_HEIGHT));
+	m_tabCtrl.SendMessage(TCM_SETITEMSIZE, 0, MAKELPARAM(tabWidth, TitleBarHeight()));
 	m_tabCtrl.HideOverflowButtons();
 	m_tabCtrl.Invalidate(FALSE);
-}
-
-CPDFDocument* CXiaoGongPDFDlg::GetActiveDocument()
-{
-	if (m_activeDocIndex >= 0 && m_activeDocIndex < (int)m_documents.size())
-	{
-		return m_documents[m_activeDocIndex];
-	}
-	return nullptr;
 }
 
 bool CXiaoGongPDFDlg::OpenPDFInNewTab(const CString& filePath, bool restoringSession)
 {
 	if (m_closePending)
 		return false;
-#ifdef _DEBUG
-	TRACE(_T("OpenPDFInNewTab: %s\n"), filePath);
-	TRACE(_T("当前已打开文档数: %d\n"), (int)m_documents.size());
-	TRACE(_T("标签页控件句柄: %p\n"), m_tabCtrl.GetSafeHwnd());
-#endif
 
-	// 检查文件是否已经打开
-	// 规范化路径用于比较（转为小写、获取完整路径,win路径不区分大小写，但是字符比较区分）
-	CString normalizedNewPath = FullPathForComparison(filePath);
-
-#ifdef _DEBUG
-	TRACE(_T("规范化路径: %s\n"), normalizedNewPath);
-#endif
-
-	// 遍历已打开的文档，检查是否重复
-	for (int i = 0; i < (int)m_documents.size(); i++)
+	const CString normalizedNewPath = FullPathForComparison(filePath);
+	for (int i = 0; i < static_cast<int>(m_documents.size()); i++)
 	{
 		if (!m_documents[i])
 			continue;
-		CString existingPath = m_documents[i]->GetFilePath();
-
-		// 规范化已打开的文件路径
-		CString normalizedExistingPath = FullPathForComparison(existingPath);
-
-		// 比较路径
+		const CString normalizedExistingPath = FullPathForComparison(m_documents[i]->GetFilePath());
 		if (normalizedNewPath.CompareNoCase(normalizedExistingPath) == 0)
 		{
-#ifdef _DEBUG
-			TRACE(_T("文件已打开，切换到标签页索引: %d\n"), i);
-#endif
-			// 文件已打开，切换到对应标签页
 			if (m_tabCtrl.GetSafeHwnd())
 				m_tabCtrl.SetCurSel(i);
 			SwitchToDocument(i);
-
-			// 使用非阻塞状态栏提示，避免在 WM_COPYDATA 转发或会话恢复期间阻塞发送进程
 			if (!restoringSession)
 				SetStatusBarMessage(_T("该文件已经打开，已切换到对应标签页"));
-
 			return true;
 		}
 	}
@@ -5359,59 +4601,19 @@ bool CXiaoGongPDFDlg::OpenPDFInNewTab(const CString& filePath, bool restoringSes
 			return true;
 	}
 
-	// 转换为UTF-8 mupdf需要转换成 UTF-8形式
 	CStringW wPath(normalizedNewPath);
-#ifdef _DEBUG
-	TRACE(_T("原始文件路径: %s\n"), (LPCTSTR)filePath);
-	TRACE(_T("宽字符路径: %s\n"), (LPCWSTR)wPath);
-#endif
-
-	int utf8Length = WideCharToMultiByte(CP_UTF8, 0, wPath, -1, NULL, 0, NULL, NULL);
+	const int utf8Length = WideCharToMultiByte(CP_UTF8, 0, wPath, -1, NULL, 0, NULL, NULL);
 	if (utf8Length <= 0)
-	{
-#ifdef _DEBUG
-		TRACE(_T("UTF-8转换失败: utf8Length=%d\n"), utf8Length);
-#endif
 		return false;
-	}
 
-#ifdef _DEBUG
-	TRACE(_T("UTF-8长度: %d\n"), utf8Length);
-#endif
-
-	std::vector<char> utf8Path(utf8Length);
-	int convertResult = WideCharToMultiByte(CP_UTF8, 0, wPath, -1, utf8Path.data(), utf8Length, NULL, NULL);
-	if (convertResult <= 0)
-	{
-#ifdef _DEBUG
-		TRACE(_T("UTF-8转换失败: convertResult=%d\n"), convertResult);
-#endif
+	std::vector<char> utf8Path(static_cast<size_t>(utf8Length));
+	if (WideCharToMultiByte(CP_UTF8, 0, wPath, -1, utf8Path.data(), utf8Length, NULL, NULL) <= 0)
 		return false;
-	}
 
-#ifdef _DEBUG
-	TRACE(_T("UTF-8转换成功，长度: %d\n"), convertResult);
-	TRACE(_T("UTF-8路径(原始字节): "));
-	for (int i = 0; i < min(utf8Length, 100); i++) {
-		TRACE(_T("%02X "), (unsigned char)utf8Path[i]);
-	}
-	TRACE(_T("\n"));
-#endif
-
-	//以上转化是标准的2次转化模式， 一次得出转换大小，一次实际转换
-
-	// ★★★ 使用后台线程加载PDF，避免大文件加载时UI卡死
-#ifdef _DEBUG
-	TRACE(_T("准备后台加载PDF文件...\n"));
-#endif
-
-	// 创建新文档对象
 	CPDFDocument* newDoc = new CPDFDocument();
-
-	// 创建加载参数
 	PDFLoadParams* pParams = new PDFLoadParams();
 	pParams->filePath = normalizedNewPath;
-	pParams->utf8Path = utf8Path;
+	pParams->utf8Path = std::move(utf8Path);
 	pParams->notifyWnd = GetSafeHwnd();
 	pParams->pDoc = newDoc;
 	pParams->success = false;
@@ -5431,7 +4633,6 @@ bool CXiaoGongPDFDlg::OpenPDFInNewTab(const CString& filePath, bool restoringSes
 		pProgressDlg->UpdateWindow();
 	}
 
-	// 启动后台加载线程
 	pParams->pThread = AfxBeginThread(PDFLoadThreadProc, pParams, THREAD_PRIORITY_NORMAL, 0, CREATE_SUSPENDED);
 	if (pParams->pThread)
 	{
@@ -5441,15 +4642,12 @@ bool CXiaoGongPDFDlg::OpenPDFInNewTab(const CString& filePath, bool restoringSes
 	}
 	else
 	{
-		// 线程创建失败 ,电脑资源极度紧张，概率很小
-		DWORD dwError = GetLastError();
+		const DWORD dwError = GetLastError();
 		delete newDoc;
 		CloseProgressDialog(pParams);
 		delete pParams;
 		CString strMsg;
-		strMsg.Format(_T("启动后台线程失败 (错误码: %d)\n\n")
-			_T("可能原因：系统资源不足\n")
-			_T("建议：保存当前工作，重启程序后重试"),
+		strMsg.Format(_T("启动后台线程失败 (错误码: %lu)\n\n可能原因：系统资源不足\n建议：保存当前工作，重启程序后重试"),
 			dwError);
 		AfxMessageBox(strMsg, MB_OK | MB_ICONERROR);
 		return false;
@@ -5460,91 +4658,50 @@ bool CXiaoGongPDFDlg::OpenPDFInNewTab(const CString& filePath, bool restoringSes
 
 void CXiaoGongPDFDlg::SwitchToDocument(int index)
 {
-#ifdef _DEBUG
-	TRACE(_T("======== SwitchToDocument: %d ========\n"), index);
-	TRACE(_T("文档总数: %d\n"), (int)m_documents.size());
-#endif
-
-	if (index < 0 || index >= (int)m_documents.size())
-	{
-#ifdef _DEBUG
-		TRACE(_T("错误: 无效的文档索引 %d\n"), index);
-#endif
+	if (index < 0 || index >= static_cast<int>(m_documents.size()))
 		return;
-	}
 	if (index != m_activeDocIndex)
 		StopSearch();
 
-	// 切换文档时提交当前内联文字批注并清除文本选择与截图模式
 	FinishInlineTextAnnot(false);
 	ClearSelection();
 	CancelAreaCaptureMode(false);
 	InvalidateLinkCache();
 
-	// 保存当前文档的状态
-	if (m_activeDocIndex >= 0 && m_activeDocIndex < (int)m_documents.size())
-	{
-		CPDFDocument* oldDoc = m_documents[m_activeDocIndex];
-		if (oldDoc)
-		{
-#ifdef _DEBUG
-			TRACE(_T("保存旧文档 %d 的状态\n"), m_activeDocIndex);
-#endif
-			SaveDialogStateToDocument(oldDoc);
-			SaveReadingPosition(oldDoc);
-
-#ifdef _DEBUG
-			TRACE(_T("已保存滚动位置: %d\n"), m_scrollPosition);
-#endif
-		}
-	}
-
-	// 切换到新文档
-	const bool wasNoActiveDoc = (m_activeDocIndex < 0);
+	CPDFDocument* oldDoc = GetActiveDocument();
 	CPDFDocument* newDoc = m_documents[index];
 	if (!newDoc)
 		return;
+
+	if (oldDoc)
+	{
+		oldDoc->SetPanOffset(CPoint(oldDoc->GetHorizontalScrollPosition(), 0));
+		oldDoc->SaveCurrentPageZoomState();
+		SaveReadingPosition(oldDoc);
+
+		// 多标签页内存优化：切离标签页时立即回收旧文档的页面位图缓存、DisplayList 与 MuPDF 解码仓库
+		// 仅保留轻量的 m_pageBoundsCache 与缩略图，使后台多开大图 PDF 时内存不再成倍堆积
+		if (oldDoc != newDoc)
+		{
+			CSingleLock lock(&m_renderLock, TRUE);
+			oldDoc->TrimInactiveCaches(false);
+		}
+	}
+
+	const bool wasNoActiveDoc = (m_activeDocIndex < 0);
 	m_activeDocIndex = index;
+	newDoc->SetCanDrag(false);
+	BindActiveDocumentToUI();
+	m_layoutEngine.Clear();
 
-#ifdef _DEBUG
-	TRACE(_T("切换到新文档 %d\n"), index);
-	TRACE(_T("新文档指针: %p\n"), newDoc);
-	TRACE(_T("新文档文件名: %s\n"), newDoc->GetFileName());
-#endif
-
-	// 更新对话框的成员变量（从CPDFDocument复制到对话框）
-	LoadDialogStateFromDocument(newDoc);
-
-	// ★★★ 立即清空页面位置缓存，防止在CalculatePagePositions()调用前触发RenderVisiblePages()导致越界
-	m_pageYPositions.clear();
-	m_pageHeights.clear();
-	m_pageRowTops.clear();
-	m_pageRowHeights.clear();
-
-#ifdef _DEBUG
-	TRACE(_T("m_doc: %p, 总页数: %d, 当前页: %d\n"), m_doc, m_totalPages, m_currentPage);
-#endif
-
-	// ★★★ 重置平移位置（连续滚动不使用拖拽平移）
-	m_panOffset = CPoint(0, 0);
-	m_canDrag = false;
-
-#ifdef _DEBUG
-	TRACE(_T("恢复旋转状态，旋转信息数量: %d\n"), (int)m_pageRotations.size());
-	TRACE(_T("恢复文档缩放状态: zoom=%.2f, mode=%d, customZoom=%.2f\n"),
-		m_zoom, m_zoomMode, m_customZoom);
-#endif
-
-	// 更新窗口标题与未保存星标
 	UpdateDocumentDirtyTitle();
 
-	// ★★★ 恢复搜索信息（每个文档的搜索结果应该独立），同步文本时屏蔽 EN_CHANGE 防止清空搜索结果
 	const bool hadSearchPanel = m_searchResultsVisible;
 	m_searchResultsVisible = false;
 	if (m_editSearch.GetSafeHwnd())
 	{
 		m_isUpdatingSearchEdit = true;
-		m_editSearch.SetWindowText(m_searchKeyword);
+		m_editSearch.SetWindowText(newDoc->GetSearchKeyword());
 		m_isUpdatingSearchEdit = false;
 	}
 	RefreshSearchResultsList();
@@ -5558,59 +4715,42 @@ void CXiaoGongPDFDlg::SwitchToDocument(int index)
 		KillTimer(TIMER_ID_RESIZE_DEBOUNCE);
 	}
 
-#ifdef _DEBUG
-	TRACE(_T("已恢复搜索信息: %d 个匹配项, 当前索引=%d\n"),
-		(int)m_searchMatches.size(), m_currentMatchIndex);
-#endif
-
-	// ★★★ 恢复该文档上次的实际渲染缩放比例
-	float savedUniformScale = newDoc->GetUniformScale();
+	const ZoomMode zMode = newDoc->GetZoomMode();
+	const float savedUniformScale = newDoc->GetUniformScale();
 	if (savedUniformScale > 0.0f)
 	{
-		// 已保存过：直接恢复上次的缩放
-		m_uniformScale = savedUniformScale;
-		CalculatePagePositions(m_zoomMode == ZOOM_FIT_WIDTH || m_zoomMode == ZOOM_FIT_PAGE);
+		CalculatePagePositions(zMode == ZOOM_FIT_WIDTH || zMode == ZOOM_FIT_PAGE);
 	}
-	else if (m_zoomMode == ZOOM_FIT_WIDTH || m_zoomMode == ZOOM_FIT_PAGE)
+	else if (zMode == ZOOM_FIT_WIDTH || zMode == ZOOM_FIT_PAGE)
 	{
-		m_customZoom = 1.0f;
+		newDoc->SetZoom(1.0f, zMode);
 		CalculatePagePositions(true);
 	}
 	else
 	{
-		// 首次打开：将目标实际缩放比例反推为基于 baseScale 的 m_customZoom
-		const float desiredScale = (m_customZoom > 0.0f) ? m_customZoom : 1.0f;
-		m_customZoom = 1.0f;
+		const float desiredScale = (newDoc->GetCustomZoom() > 0.0f) ? newDoc->GetCustomZoom() : 1.0f;
+		newDoc->SetZoom(1.0f, ZOOM_CUSTOM);
 		CalculatePagePositions(true);
-		if (m_uniformScale > 0.0f)
+		const float baseScale = newDoc->GetUniformScale();
+		if (baseScale > 0.0f)
 		{
-			float baseScale = m_uniformScale;
-			m_customZoom = desiredScale / baseScale;
-			m_uniformScale = desiredScale;
+			newDoc->SetZoom(desiredScale / baseScale, ZOOM_CUSTOM);
+			newDoc->SetUniformScale(desiredScale);
 		}
 		CalculatePagePositions(false);
 	}
 	UpdateScrollBar();
-
 	RenderVisiblePages();
 
-	// 更新UI控件
 	UpdatePageControls();
 	UpdateStatusBar();
-
 	SyncSidebarForActiveDocument();
 }
 
 bool CXiaoGongPDFDlg::CloseDocument(int index, bool promptUnsaved)
 {
-#ifdef _DEBUG
-	TRACE(_T("CloseDocument: %d\n"), index);
-#endif
-
-	if (index < 0 || index >= (int)m_documents.size())
-	{
+	if (index < 0 || index >= static_cast<int>(m_documents.size()))
 		return false;
-	}
 
 	if (index == m_activeDocIndex)
 		FinishInlineTextAnnot(false);
@@ -5620,22 +4760,19 @@ bool CXiaoGongPDFDlg::CloseDocument(int index, bool promptUnsaved)
 	{
 		if (!PromptSaveUnsavedAnnotations(doc))
 			return false;
-		// PromptSaveUnsavedAnnotations 内部写回重开期间可能调整状态，重新确认索引
 		auto curIt = std::find(m_documents.begin(), m_documents.end(), doc);
 		if (curIt == m_documents.end())
 			return true;
 		index = static_cast<int>(curIt - m_documents.begin());
 	}
 
-	bool isActiveDocument = (index == m_activeDocIndex);
+	const bool isActiveDocument = (index == m_activeDocIndex);
 	const bool closingLastDocument = isActiveDocument && m_documents.size() == 1;
 
-	// 取消文件变化监听
 	if (doc && !doc->GetFilePath().IsEmpty())
 		m_fileWatcher.RemoveWatch(doc->GetFilePath());
 	if (m_pSearchParams && m_pSearchParams->pDoc == doc)
 		StopSearch();
-	// 最后一个文档关闭期间会多次更新布局，只在布局完成后绘制空视图。
 	if (closingLastDocument)
 		m_pdfView.SetRedraw(FALSE);
 
@@ -5650,62 +4787,31 @@ bool CXiaoGongPDFDlg::CloseDocument(int index, bool promptUnsaved)
 
 		if (doc)
 		{
-			SaveDialogStateToDocument(doc);
+			doc->SetPanOffset(CPoint(doc->GetHorizontalScrollPosition(), 0));
+			doc->SaveCurrentPageZoomState();
 			SaveReadingPosition(doc);
 		}
-
-		m_ctx = nullptr;
-		m_doc = nullptr;
-		m_totalPages = 0;
-		m_currentPage = 0;
-		m_scrollPosition = 0;
-		m_scrollPositionH = 0;
 		m_panOffset = CPoint(0, 0);
-		m_canDrag = false;
-		m_pageRotations.clear();
-		m_searchMatches.clear();
-		m_searchMatchesByPage.clear();
-		m_currentMatchIndex = -1;
-		m_searchKeyword.Empty();
 		m_searchResultsVisible = false;
-		RefreshSearchResultsList();
 	}
 
-	// 删除文档对象
 	if (m_sidebarSyncedDoc == doc)
 		m_sidebarSyncedDoc = nullptr;
-	if (doc)
-	{
-		delete doc;
-	}
+	delete doc;
 
-	// 从列表中移除
 	m_documents.erase(m_documents.begin() + index);
-
-	// 删除标签页
 	m_tabCtrl.DeleteItem(index);
 	UpdateTabWidth();
 
-	// 如果关闭的是当前文档
 	if (isActiveDocument)
 	{
 		if (m_documents.empty())
 		{
-			// 没有文档了，重置状态并释放布局残留
 			m_activeDocIndex = -1;
-			m_ctx = nullptr;
-			m_doc = nullptr;
-			m_totalPages = 0;
-			m_currentPage = 0;
-			m_pageYPositions.clear();
-			m_pageHeights.clear();
-			m_pageRowTops.clear();
-			m_pageRowHeights.clear();
-			m_layoutMode = LAYOUT_SINGLE_CONTINUOUS;
+			m_layoutEngine.Clear();
 			UpdatePageLayoutButton();
 			UpdateAnnotateButtonColors();
-			m_totalScrollHeight = 0;
-			m_totalScrollWidth = 0;
+			RefreshSearchResultsList();
 
 			if (m_editSearch.GetSafeHwnd())
 			{
@@ -5723,28 +4829,22 @@ bool CXiaoGongPDFDlg::CloseDocument(int index, bool promptUnsaved)
 			m_sidebarHeader.SetAnnotationCount(0);
 			UpdateSidebarWindowsVisibility(false);
 
-			// ★★★ 彻底清理并隐藏标签页控件
 			if (m_tabCtrl.GetSafeHwnd())
 			{
-				// 删除所有标签页项
 				m_tabCtrl.DeleteAllItems();
-				// 隐藏标签页控件
 				m_tabCtrl.ShowWindow(SW_HIDE);
 			}
 
-			// 清空显示
 			CleanupBitmap();
 			if (m_isFullscreen)
 				ExitFullscreen();
 			UpdatePageControls();
 			UpdateStatusBar();
 
-			// 刷新布局
 			CRect rect;
 			GetClientRect(&rect);
 			SendMessage(WM_SIZE, SIZE_RESTORED, MAKELPARAM(rect.Width(), rect.Height()));
 
-			// 无文档时隐藏滚动条（必须在 OnSize 之后，防止 OnSize 重新显示）
 			m_pdfView.ShowScrollBar(SB_VERT, FALSE);
 			m_pdfView.ShowScrollBar(SB_HORZ, FALSE);
 			m_pdfView.SetRedraw(TRUE);
@@ -5752,19 +4852,15 @@ bool CXiaoGongPDFDlg::CloseDocument(int index, bool promptUnsaved)
 		}
 		else
 		{
-			// 切换到其他文档
-			int newIndex = (index > 0) ? (index - 1) : 0;
+			const int newIndex = (index > 0) ? (index - 1) : 0;
 			m_activeDocIndex = -1;
 			if (m_tabCtrl.GetSafeHwnd())
-			{
 				m_tabCtrl.SetCurSel(newIndex);
-			}
 			SwitchToDocument(newIndex);
 		}
 	}
 	else if (index < m_activeDocIndex)
 	{
-		// 关闭的文档在当前文档之前，需要调整索引
 		m_activeDocIndex--;
 	}
 	return true;
@@ -5773,9 +4869,7 @@ bool CXiaoGongPDFDlg::CloseDocument(int index, bool promptUnsaved)
 void CXiaoGongPDFDlg::CloseCurrentDocument()
 {
 	if (m_activeDocIndex >= 0)
-	{
 		CloseDocument(m_activeDocIndex);
-	}
 }
 
 void CXiaoGongPDFDlg::UpdateTabControl()
@@ -5783,8 +4877,7 @@ void CXiaoGongPDFDlg::UpdateTabControl()
 	if (!m_tabCtrl.GetSafeHwnd())
 		return;
 
-	// 更新所有标签页的标题（去掉 .pdf 后缀）与文档指针关联
-	for (int i = 0; i < (int)m_documents.size(); i++)
+	for (int i = 0; i < static_cast<int>(m_documents.size()); i++)
 	{
 		CPDFDocument* pDoc = m_documents[i];
 		if (!pDoc)
@@ -5805,7 +4898,7 @@ void CXiaoGongPDFDlg::UpdateTabControl()
 
 		TCITEM tci = { 0 };
 		tci.mask = TCIF_TEXT | TCIF_PARAM;
-		tci.pszText = (LPTSTR)(LPCTSTR)tabTitle;
+		tci.pszText = const_cast<LPTSTR>(static_cast<LPCTSTR>(tabTitle));
 		tci.lParam = reinterpret_cast<LPARAM>(pDoc);
 		m_tabCtrl.SetItem(i, &tci);
 	}
@@ -5818,8 +4911,14 @@ void CXiaoGongPDFDlg::RefreshDocumentLayout()
 	PostMessage(WM_SIZE, SIZE_RESTORED, MAKELPARAM(rect.Width(), rect.Height()));
 }
 
-void CXiaoGongPDFDlg::AppendOutlineItems(const fz_outline* pOutline, HTREEITEM parent)
+void CXiaoGongPDFDlg::AppendOutlineItems(CPDFDocument* pDoc, const fz_outline* pOutline, HTREEITEM parent)
 {
+	if (!pDoc || !pDoc->IsOpen())
+		return;
+	fz_context* ctx = pDoc->GetContext();
+	fz_document* doc = pDoc->GetDocument();
+	const int totalPages = pDoc->GetTotalPages();
+
 	for (const fz_outline* pItem = pOutline; pItem; pItem = pItem->next)
 	{
 		CString title;
@@ -5843,20 +4942,20 @@ void CXiaoGongPDFDlg::AppendOutlineItems(const fz_outline* pOutline, HTREEITEM p
 		{
 			int pageNumber = -1;
 			fz_var(pageNumber);
-			fz_try(m_ctx)
+			fz_try(ctx)
 			{
-				pageNumber = fz_page_number_from_location(m_ctx, m_doc, pItem->page);
+				pageNumber = fz_page_number_from_location(ctx, doc, pItem->page);
 			}
-			fz_catch(m_ctx)
+			fz_catch(ctx)
 			{
 				pageNumber = -1;
 			}
-			if (pageNumber >= 0 && pageNumber < m_totalPages)
+			if (pageNumber >= 0 && pageNumber < totalPages)
 				m_outlineTree.SetItemData(item, static_cast<DWORD_PTR>(pageNumber + 1));
 		}
 		if (pItem->down)
 		{
-			AppendOutlineItems(pItem->down, item);
+			AppendOutlineItems(pDoc, pItem->down, item);
 			if (pItem->is_open)
 				m_outlineTree.Expand(item, TVE_EXPAND);
 		}
@@ -5871,28 +4970,32 @@ void CXiaoGongPDFDlg::UpdateOutlineTree()
 	m_currentDocHasOutline = false;
 	m_outlineTree.SetRedraw(FALSE);
 	m_outlineTree.DeleteAllItems();
-	if (m_ctx && m_doc)
+
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (pDoc && pDoc->IsOpen() && pDoc->GetContext() && pDoc->GetDocument())
 	{
+		fz_context* ctx = pDoc->GetContext();
+		fz_document* doc = pDoc->GetDocument();
 		fz_outline* pOutline = nullptr;
 		fz_var(pOutline);
 		bool failed = false;
 		{
 			CSingleLock lock(&m_renderLock, TRUE);
-			fz_try(m_ctx)
+			fz_try(ctx)
 			{
-				pOutline = fz_load_outline(m_ctx, m_doc);
+				pOutline = fz_load_outline(ctx, doc);
 			}
-			fz_catch(m_ctx)
+			fz_catch(ctx)
 			{
 				if (pOutline)
-					fz_drop_outline(m_ctx, pOutline);
+					fz_drop_outline(ctx, pOutline);
 				pOutline = nullptr;
 				failed = true;
 			}
 			if (pOutline)
 			{
-				AppendOutlineItems(pOutline, TVI_ROOT);
-				fz_drop_outline(m_ctx, pOutline);
+				AppendOutlineItems(pDoc, pOutline, TVI_ROOT);
+				fz_drop_outline(ctx, pOutline);
 			}
 		}
 		m_currentDocHasOutline = (m_outlineTree.GetRootItem() != nullptr);
@@ -5910,64 +5013,33 @@ void CXiaoGongPDFDlg::UpdateOutlineTree()
 void CXiaoGongPDFDlg::OnOutlineSelectionChanged(NMHDR* pNMHDR, LRESULT* pResult)
 {
 	*pResult = 0;
-	if (m_isUpdatingOutline || !m_doc)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (m_isUpdatingOutline || !pDoc || !pDoc->IsOpen())
 		return;
 	const NMTREEVIEW* pChange = reinterpret_cast<NMTREEVIEW*>(pNMHDR);
 	if (!pChange->itemNew.hItem)
 		return;
 	const DWORD_PTR page = m_outlineTree.GetItemData(pChange->itemNew.hItem);
-	if (page > 0 && page <= static_cast<DWORD_PTR>(m_totalPages))
+	if (page > 0 && page <= static_cast<DWORD_PTR>(pDoc->GetTotalPages()))
 		GoToPage(static_cast<int>(page - 1));
 }
 
-void CXiaoGongPDFDlg::OnTabSelChange(NMHDR* pNMHDR, LRESULT* pResult)
+void CXiaoGongPDFDlg::OnTabSelChange(NMHDR*, LRESULT* pResult)
 {
-#ifdef _DEBUG
-	TRACE(_T("OnTabSelChange 被调用\n"));
-#endif
-
-	int newSel = m_tabCtrl.GetCurSel();
-
-#ifdef _DEBUG
-	TRACE(_T("当前选中标签: %d, 当前活动文档: %d\n"), newSel, m_activeDocIndex);
-#endif
-
+	const int newSel = m_tabCtrl.GetCurSel();
 	if (newSel != m_activeDocIndex && newSel >= 0)
-	{
-#ifdef _DEBUG
-		TRACE(_T("切换到文档 %d\n"), newSel);
-#endif
 		SwitchToDocument(newSel);
-	}
-	else
-	{
-#ifdef _DEBUG
-		TRACE(_T("不需要切换（相同文档或索引无效）\n"));
-#endif
-	}
 	*pResult = 0;
 }
 
-// 处理标签页关闭按钮点击事件
-LRESULT CXiaoGongPDFDlg::OnTabCloseButton(WPARAM wParam, LPARAM lParam)
+LRESULT CXiaoGongPDFDlg::OnTabCloseButton(WPARAM wParam, LPARAM)
 {
-	UNREFERENCED_PARAMETER(lParam);
-	int index = (int)wParam;
-
-#ifdef _DEBUG
-	TRACE(_T("OnTabCloseButton: 关闭标签 %d\n"), index);
-#endif
-
-	// 关闭指定索引的文档
-	if (index >= 0 && index < (int)m_documents.size())
-	{
+	const int index = static_cast<int>(wParam);
+	if (index >= 0 && index < static_cast<int>(m_documents.size()))
 		CloseDocument(index);
-	}
-
 	return 0;
 }
 
-// 处理标签页左右拖拽重排事件
 LRESULT CXiaoGongPDFDlg::OnTabReorder(WPARAM wParam, LPARAM lParam)
 {
 	const int fromIndex = static_cast<int>(wParam);
@@ -6001,7 +5073,6 @@ LRESULT CXiaoGongPDFDlg::OnTabReorder(WPARAM wParam, LPARAM lParam)
 	return 0;
 }
 
-// 处理标签页右键菜单事件
 LRESULT CXiaoGongPDFDlg::OnTabContextMenu(WPARAM wParam, LPARAM lParam)
 {
 	const int tabIndex = static_cast<int>(wParam);
@@ -6045,7 +5116,6 @@ LRESULT CXiaoGongPDFDlg::OnTabContextMenu(WPARAM wParam, LPARAM lParam)
 		TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
 		screenPt.x, screenPt.y, this));
 
-	// TrackPopupMenu 期间可能有外部事件改变标签列表，重新定位目标文档
 	auto curIt = std::find(m_documents.begin(), m_documents.end(), pTargetDoc);
 	if (curIt == m_documents.end())
 		return 0;
@@ -6136,39 +5206,19 @@ LRESULT CXiaoGongPDFDlg::OnTabContextMenu(WPARAM wParam, LPARAM lParam)
 	return 0;
 }
 
-// ============ 目录侧栏切换 ============
-
 void CXiaoGongPDFDlg::ToggleThumbnailPanel()
 {
-#ifdef _DEBUG
-	TRACE(_T("ToggleThumbnailPanel()\n"));
-#endif
-
 	OnCheckThumbnail();
 }
 
-//自定义ok 函数,取消内部实现,不然会触发断言失败
-/*
-1. 主对话框 IDD_MOUTAIPDF_DIALOG 中没有 IDOK 按钮(从第93 - 107行可以看到)
-2. 但编辑框 IDC_EDIT_CURRENT 有 ES_NUMBER 样式(第105行)
-3. 当在编辑框中按回车键时:
-- MFC 的默认行为会查找对话框中的 DEFPUSHBUTTON(默认按钮,ID 为 IDOK)
-- 由于主对话框中没有 IDOK 按钮
-- MFC 尝试调用 OnOK() 函数,但该函数期望找到 IDOK 控件
-- 因为控件不存在,触发了 afxwin2.inl:613 的断言失败
-*/
-
 void CXiaoGongPDFDlg::OnOK()
 {
-	// 空实现,防止按回车键时触发断言
 }
 
-// 自定义Cancel函数,防止关闭时发出警告音
 void CXiaoGongPDFDlg::OnCancel()
 {
 	FinishInlineTextAnnot(false);
 
-	// 退出程序前检查所有已打开标签页是否有未保存的批注修改
 	for (size_t i = 0; i < m_documents.size(); ++i)
 	{
 		CPDFDocument* pDoc = m_documents[i];
@@ -6194,7 +5244,9 @@ void CXiaoGongPDFDlg::FinishPendingClose()
 {
 	if (m_closePending && m_pendingLoads.empty() &&
 		!m_pSearchParams && m_retiredSearches.empty())
+	{
 		CDialogEx::OnCancel();
+	}
 }
 
 void CXiaoGongPDFDlg::OnClose()
@@ -6204,14 +5256,14 @@ void CXiaoGongPDFDlg::OnClose()
 
 void CXiaoGongPDFDlg::OnDestroy()
 {
-#ifdef _DEBUG
-	TRACE(_T("OnDestroy() called\n"));
-#endif
 	if (GetSafeHwnd())
 		::RemoveProp(GetSafeHwnd(), XIAOGONG_MAINWND_PROP);
 	m_fileWatcher.Stop();
 	m_deferredFileChanges.clear();
+	KillTimer(TIMER_ID_RESIZE_DEBOUNCE);
 	KillTimer(TIMER_ID_PAGE_PREFETCH);
+	KillTimer(TIMER_ID_ANNOT_CARET);
+	KillTimer(TIMER_ID_INACTIVE_CACHE_TRIM);
 	SaveWindowPlacementState();
 	if (m_sessionRestoreStarted)
 		SaveOpenTabs();
@@ -6221,52 +5273,35 @@ void CXiaoGongPDFDlg::OnDestroy()
 	InvalidateLinkCache();
 	CleanupSearches();
 	CleanupPendingLoad();
-	UIRelease();             // 先在 HWND 有效时解绑 UI
+	UIRelease();
 	CDialogEx::OnDestroy();
 }
 
 void CXiaoGongPDFDlg::PostNcDestroy()
 {
-#ifdef _DEBUG
-	TRACE(_T("PostNcDestroy() called\n"));
-#endif
 	CDialogEx::PostNcDestroy();
 }
 
-// 只能在 HWND 仍有效时调用（OnDestroy 里）
 void CXiaoGongPDFDlg::UIRelease()
 {
-	// 清理 PDF 视图控件
 	HWND h = m_pdfView.GetSafeHwnd();
 	if (h && ::IsWindow(h))
-	{
 		m_pdfView.SetDisplayBitmap(NULL);
-	}
 
-	// 清理标签页控件
 	HWND hTab = m_tabCtrl.GetSafeHwnd();
 	if (hTab && ::IsWindow(hTab))
-	{
 		m_tabCtrl.DeleteAllItems();
-	}
 
-	// 清理快捷键对话框
 	if (m_shortcutsDialog.GetSafeHwnd() && ::IsWindow(m_shortcutsDialog.GetSafeHwnd()))
-	{
 		m_shortcutsDialog.DestroyWindow();
-	}
 }
 
-// 析构里调用：只释放纯资源（GDI/MuPDF），不动 UI
 void CXiaoGongPDFDlg::ResourceRelease()
 {
-	// 活动文档对象由 CPDFDocument 持有并释放，这里只清空非拥有引用
-	m_doc = nullptr;
-	m_ctx = nullptr;
 }
 
 // ============================================================================
-// 鼠标拖拽平移功能实现
+// 鼠标拖拽平移、链接点击、区域截图与内联批注交互转发
 // ============================================================================
 
 bool CXiaoGongPDFDlg::IsEditControlFocused() const
@@ -6274,12 +5309,18 @@ bool CXiaoGongPDFDlg::IsEditControlFocused() const
 	HWND hFocus = ::GetFocus();
 	if (!hFocus)
 		return false;
-	if (hFocus == m_editSearch.GetSafeHwnd() || hFocus == m_editCurrent.GetSafeHwnd())
+	if (hFocus == m_editSearch.GetSafeHwnd() ||
+		hFocus == m_editCurrent.GetSafeHwnd() ||
+		hFocus == m_inlineAnnotCtrl.GetEditHwnd())
+	{
 		return true;
+	}
 	TCHAR className[32] = { 0 };
 	if (::GetClassName(hFocus, className, _countof(className)) > 0 &&
 		_tcsicmp(className, _T("Edit")) == 0)
+	{
 		return true;
+	}
 	return false;
 }
 
@@ -6294,48 +5335,60 @@ bool CXiaoGongPDFDlg::IsHandPanModeActive() const
 
 bool CXiaoGongPDFDlg::StartPanDrag(CPoint pdfViewPoint, bool temporaryPan)
 {
-	if (!m_doc || m_totalPages <= 0)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 		return false;
 
 	SetFocus();
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
 	const int horizContentWidth = GetVisibleHorizontalContentWidth(viewRect.Height());
-	m_canDrag = (m_totalScrollHeight > viewRect.Height()) ||
+	const bool canDrag = (m_layoutEngine.GetTotalScrollHeight() > viewRect.Height()) ||
 		(horizContentWidth > viewRect.Width());
+	pDoc->SetCanDrag(canDrag);
 	m_isDragging = true;
 	m_tempHandDrag = temporaryPan;
 	m_lastMousePos = pdfViewPoint;
 	SetCapture();
-	::SetCursor(m_hHandCursorGrab);
+	::SetCursor(m_hHandCursorGrab ? m_hHandCursorGrab : ::LoadCursor(nullptr, IDC_HAND));
 	return true;
+}
+
+void CXiaoGongPDFDlg::StartWindowDrag()
+{
+	::GetCursorPos(&m_windowDragStartScreen);
+	GetWindowRect(&m_windowDragStartRect);
+	m_isWindowDragging = true;
+	SetCapture();
 }
 
 void CXiaoGongPDFDlg::OnLButtonDown(UINT nFlags, CPoint point)
 {
 	m_pendingLinkHit = PdfLinkHit{};
 	m_pendingLinkDocument = nullptr;
+
 	CRect clientRect;
 	GetClientRect(&clientRect);
-	const int dragRight = m_tabCtrl.GetSafeHwnd() && m_tabCtrl.IsWindowVisible() ?
-		TITLE_ICON_AREA_WIDTH : clientRect.Width() - 138;
+	const int dragRight = (m_tabCtrl.GetSafeHwnd() && m_tabCtrl.IsWindowVisible()) ?
+		TitleIconAreaWidth() : (clientRect.Width() - 3 * WinCtrlBtnWidth());
 	if (!m_isFullscreen && point.x >= 0 && point.x < dragRight &&
-		point.y >= 0 && point.y < TITLE_BAR_HEIGHT)
+		point.y >= 0 && point.y < TitleBarHeight())
 	{
 		StartWindowDrag();
 		return;
 	}
+
+	CPDFDocument* pDoc = GetActiveDocument();
 #ifdef _DEBUG
-	TRACE(_T("OnLButtonDown: ENTRY point=(%d,%d) nFlags=0x%x m_doc=%p\n"), point.x, point.y, nFlags, m_doc);
+	TRACE(_T("OnLButtonDown: ENTRY point=(%d,%d) nFlags=0x%x pDoc=%p\n"),
+		point.x, point.y, nFlags, pDoc);
 #endif
-	// 没有加载PDF时不处理鼠标事件
-	if (m_doc == nullptr)
+	if (!pDoc || !pDoc->IsOpen())
 	{
 		CDialogEx::OnLButtonDown(nFlags, point);
 		return;
 	}
 
-	// 检查鼠标是否在PDF视图区域内
 	CRect pdfRect;
 	m_pdfView.GetWindowRect(&pdfRect);
 	ScreenToClient(&pdfRect);
@@ -6349,38 +5402,24 @@ void CXiaoGongPDFDlg::OnLButtonDown(UINT nFlags, CPoint point)
 		if (!spaceHeld)
 			m_spaceKeyDown = false;
 		const bool temporarySpacePan = m_spaceKeyDown && !IsEditControlFocused() && spaceHeld;
+		const int totalPages = pDoc->GetTotalPages();
 
-		// 框选区域截图模式优先处理（按住空格仍支持临时抓手平移页面）
-		if (m_isAreaCaptureMode && !temporarySpacePan && m_totalPages > 0)
+		// 1. 框选区域截图模式优先处理（按住空格仍支持临时抓手平移页面）
+		if (m_areaCapture.IsActive() && !temporarySpacePan && totalPages > 0)
 		{
 			SetFocus();
-			if (m_hasCaptureRect && !m_isDraggingCaptureRect)
+			bool hitActionButton = false;
+			if (m_areaCapture.BeginPointerDown(pdfViewPoint, hitActionButton))
 			{
-				const int hitAction = HitTestCaptureActionBar(pdfViewPoint);
-				if (hitAction != CAPTURE_ACT_NONE)
-				{
-					m_pressedCaptureAction = hitAction;
-					SetCapture();
-					InvalidateSelection();
-					return;
-				}
+				SetCapture();
+				if (!hitActionButton)
+					::SetCursor(::LoadCursor(nullptr, IDC_CROSS));
+				InvalidateSelection();
+				return;
 			}
-
-			m_pressedCaptureAction = CAPTURE_ACT_NONE;
-			m_hoverCaptureAction = CAPTURE_ACT_NONE;
-			m_isDraggingCaptureRect = true;
-			m_hasCaptureRect = false;
-			for (auto& r : m_captureActionRects)
-				r.SetRectEmpty();
-			m_captureStartView = pdfViewPoint;
-			m_captureEndView = pdfViewPoint;
-			SetCapture();
-			::SetCursor(::LoadCursor(nullptr, IDC_CROSS));
-			InvalidateSelection();
-			return;
 		}
 
-		// 选中文本浮动快捷操作条点击检测
+		// 2. 选中文本浮动快捷操作条点击检测
 		if (!temporarySpacePan && IsSelectionActionBarVisible())
 		{
 			const int hitSelAct = HitTestSelectionActionBar(pdfViewPoint);
@@ -6394,142 +5433,29 @@ void CXiaoGongPDFDlg::OnLButtonDown(UINT nFlags, CPoint point)
 			}
 		}
 
-		// 页面内联文字批注编辑框与顶部悬浮样式栏交互处理
+		// 3. 页面内联文字批注编辑框与顶部悬浮样式栏交互处理
 		if (!temporarySpacePan && IsInlineTextAnnotVisible())
 		{
-			if (m_inlineAnnot.colorPopupOpen)
+			bool needSetCapture = false;
+			if (m_inlineAnnotCtrl.OnLButtonDown(
+				nFlags, pdfViewPoint, m_panOffset, m_layoutEngine, needSetCapture))
 			{
-				const int hitSwatch = HitTestInlineAnnotColorSwatch(pdfViewPoint);
-				if (hitSwatch >= 0)
-				{
-					m_inlineAnnot.pressedColorSwatch = hitSwatch;
+				if (needSetCapture)
 					SetCapture();
-					InvalidateSelection();
-					return;
-				}
-				if (!m_inlineAnnot.colorPopupViewRect.IsRectEmpty() &&
-					m_inlineAnnot.colorPopupViewRect.PtInRect(pdfViewPoint))
-				{
-					if (m_inlineAnnotEdit.GetSafeHwnd())
-						m_inlineAnnotEdit.SetFocus();
-					return;
-				}
-				if (HitTestInlineAnnotToolbar(pdfViewPoint) != INLINE_ANNOT_BTN_COLOR)
-				{
-					m_inlineAnnot.colorPopupOpen = false;
-					InvalidateSelection();
-				}
-			}
-
-			const int hitBarBtn = HitTestInlineAnnotToolbar(pdfViewPoint);
-			if (hitBarBtn != INLINE_ANNOT_BTN_NONE)
-			{
-				m_inlineAnnot.pressedToolbarBtn = hitBarBtn;
-				SetCapture();
-				InvalidateSelection();
 				return;
 			}
-			if (!m_inlineAnnot.toolbarViewRect.IsRectEmpty() &&
-				m_inlineAnnot.toolbarViewRect.PtInRect(pdfViewPoint))
-			{
-				if (m_inlineAnnotEdit.GetSafeHwnd())
-					m_inlineAnnotEdit.SetFocus();
-				return;
-			}
-
-			CRect resizeHit = m_inlineAnnot.resizeHandleViewRect;
-			if (!resizeHit.IsRectEmpty())
-				resizeHit.InflateRect(4, 4);
-			if (!resizeHit.IsRectEmpty() && resizeHit.PtInRect(pdfViewPoint))
-			{
-				m_inlineAnnot.draggingResizeW = true;
-				m_inlineAnnot.justCreatedFromMenu = false;
-				m_inlineAnnot.dragStartView = pdfViewPoint;
-				m_inlineAnnot.dragStartWidthPt = m_inlineAnnot.widthPt;
-				SetCapture();
-				::SetCursor(::LoadCursor(nullptr, IDC_SIZEWE));
-				return;
-			}
-
-			if ((!m_inlineAnnot.moveHandleViewRect.IsRectEmpty() &&
-				m_inlineAnnot.moveHandleViewRect.PtInRect(pdfViewPoint)) ||
-				HitTestInlineAnnotMoveBorder(pdfViewPoint))
-			{
-				m_inlineAnnot.draggingMove = true;
-				m_inlineAnnot.justCreatedFromMenu = false;
-				m_inlineAnnot.dragStartView = pdfViewPoint;
-				m_inlineAnnot.dragStartLocalXPt = m_inlineAnnot.localXPt;
-				m_inlineAnnot.dragStartLocalYPt = m_inlineAnnot.localYPt;
-				SetCapture();
-				::SetCursor(::LoadCursor(nullptr, IDC_SIZEALL));
-				return;
-			}
-
-			if (!m_inlineAnnot.boxViewRect.IsRectEmpty() &&
-				m_inlineAnnot.boxViewRect.PtInRect(pdfViewPoint))
-			{
-				m_inlineAnnot.justCreatedFromMenu = false;
-				const int charIdx = HitTestInlineAnnotCharIndex(pdfViewPoint);
-				if (m_inlineAnnotEdit.GetSafeHwnd())
-				{
-					if (nFlags & MK_SHIFT)
-					{
-						int curStart = 0, curEnd = 0;
-						m_inlineAnnotEdit.GetSel(curStart, curEnd);
-						m_inlineAnnotEdit.SetSel(curStart, charIdx);
-						m_inlineAnnot.selectAnchorChar = curStart;
-					}
-					else
-					{
-						m_inlineAnnotEdit.SetSel(charIdx, charIdx);
-						m_inlineAnnot.selectAnchorChar = charIdx;
-					}
-					m_inlineAnnotEdit.SetFocus();
-				}
-				m_inlineAnnot.selectingText = true;
-				m_inlineAnnot.caretVisible = true;
-				SetCapture();
-				InvalidateSelection();
-				return;
-			}
-
-			// 若刚通过菜单新建且尚未输入文字，点击页面任意空白位置可直接将该输入框定位到点击处
-			CString curAnnotText;
-			if (m_inlineAnnotEdit.GetSafeHwnd())
-				m_inlineAnnotEdit.GetWindowText(curAnnotText);
-			int clickAnnotPage = -1;
-			PageAnnotHitInfo clickAnnotHit;
-			const bool hitOtherFreeText = HitTestAnnotationAtViewPoint(pdfViewPoint, clickAnnotPage, clickAnnotHit) &&
-				clickAnnotHit.type == PDF_ANNOT_FREE_TEXT;
-
-			if (m_inlineAnnot.justCreatedFromMenu && curAnnotText.IsEmpty() && !hitOtherFreeText)
-			{
-				const int targetPage = GetPageAtViewPoint(pdfViewPoint, false);
-				float targetFitzX = 0.0f, targetFitzY = 0.0f;
-				if (targetPage >= 0 && ScreenPointToPdfCoords(pdfViewPoint, targetPage, targetFitzX, targetFitzY))
-				{
-					StartInlineTextAnnotAt(targetPage, targetFitzX, targetFitzY, CString(), false);
-					return;
-				}
-			}
-
-			FinishInlineTextAnnot(false);
-			if (hitOtherFreeText)
-			{
-				StartInlineTextAnnotFromExisting(clickAnnotPage, clickAnnotHit);
-			}
-			return;
 		}
 
-		if (!temporarySpacePan && m_totalPages > 0)
+		// 4. 页面超链接按下检测
+		if (!temporarySpacePan && totalPages > 0)
 		{
 			m_linkPressPoint = pdfViewPoint;
 			if (HitTestLink(pdfViewPoint, m_pendingLinkHit))
-				m_pendingLinkDocument = m_doc;
+				m_pendingLinkDocument = pDoc->GetDocument();
 		}
 
-		// 点击页面上已有的文字批注时直接进入内联编辑/移动状态
-		if (!temporarySpacePan && m_pendingLinkHit.kind == PdfLinkKind::None && m_totalPages > 0)
+		// 5. 点击页面上已有的文字批注时直接进入内联编辑/移动状态
+		if (!temporarySpacePan && m_pendingLinkHit.kind == PdfLinkKind::None && totalPages > 0)
 		{
 			int hitAnnotPage = -1;
 			PageAnnotHitInfo hitAnnot;
@@ -6542,8 +5468,8 @@ void CXiaoGongPDFDlg::OnLButtonDown(UINT nFlags, CPoint point)
 			}
 		}
 
-		// 未按住空格临时抓手时：开始文本选择
-		if (!temporarySpacePan && m_doc != nullptr && m_totalPages > 0)
+		// 6. 未按住空格临时抓手时：开始文本选择
+		if (!temporarySpacePan && totalPages > 0)
 		{
 			ClearSelection();
 			m_isSelecting = true;
@@ -6552,29 +5478,35 @@ void CXiaoGongPDFDlg::OnLButtonDown(UINT nFlags, CPoint point)
 			m_selEndView = pdfViewPoint;
 
 			m_selPageNumber = GetPageAtViewPoint(pdfViewPoint, true);
+			if (m_selPageNumber < 0 || m_selPageNumber >= totalPages)
+				m_selPageNumber = pDoc->GetCurrentPage();
 
-			if (m_selPageNumber < 0 || m_selPageNumber >= m_totalPages)
-				m_selPageNumber = m_currentPage;
-
-			if (m_ctx)
+			fz_context* ctx = pDoc->GetContext();
+			fz_document* doc = pDoc->GetDocument();
+			if (ctx && doc)
 			{
 				fz_page* page = nullptr;
 				fz_var(page);
 				CSingleLock lock(&m_renderLock, TRUE);
-				fz_try(m_ctx)
+				fz_try(ctx)
 				{
-					page = fz_load_page(m_ctx, m_doc, m_selPageNumber);
+					page = fz_load_page(ctx, doc, m_selPageNumber);
 					if (page)
-						m_selectionTextPage = fz_new_stext_page_from_page(m_ctx, page, nullptr);
+					{
+						m_selectionTextPage = fz_new_stext_page_from_page(ctx, page, nullptr);
+						if (m_selectionTextPage)
+							m_selectionTextCtx = ctx;
+					}
 				}
-				fz_always(m_ctx)
+				fz_always(ctx)
 				{
 					if (page)
-						fz_drop_page(m_ctx, page);
+						fz_drop_page(ctx, page);
 				}
-				fz_catch(m_ctx)
+				fz_catch(ctx)
 				{
 					m_selectionTextPage = nullptr;
+					m_selectionTextCtx = nullptr;
 				}
 			}
 
@@ -6582,20 +5514,12 @@ void CXiaoGongPDFDlg::OnLButtonDown(UINT nFlags, CPoint point)
 			return;
 		}
 
-		// 按住空格键触发临时抓手拖动
+		// 7. 按住空格键触发临时抓手拖动
 		if (StartPanDrag(pdfViewPoint, temporarySpacePan))
 			return;
 	}
 
 	CDialogEx::OnLButtonDown(nFlags, point);
-}
-
-void CXiaoGongPDFDlg::StartWindowDrag()
-{
-	::GetCursorPos(&m_windowDragStartScreen);
-	GetWindowRect(&m_windowDragStartRect);
-	m_isWindowDragging = true;
-	SetCapture();
 }
 
 void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
@@ -6604,6 +5528,7 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 	const fz_document* linkDocument = m_pendingLinkDocument;
 	m_pendingLinkHit = PdfLinkHit{};
 	m_pendingLinkDocument = nullptr;
+
 	if (m_isWindowDragging)
 	{
 		m_isWindowDragging = false;
@@ -6611,8 +5536,9 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 			::ReleaseCapture();
 		return;
 	}
-	// 没有加载PDF时先复位可能残留的捕获/拖拽状态
-	if (m_doc == nullptr)
+
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen())
 	{
 		m_isDragging = false;
 		m_tempHandDrag = false;
@@ -6626,7 +5552,7 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 	}
 
 #ifdef _DEBUG
-	TRACE(_T("OnLButtonUp: 被调用! point=(%d,%d), isDragging=%d, isSelecting=%d\n"),
+	TRACE(_T("OnLButtonUp: point=(%d,%d), isDragging=%d, isSelecting=%d\n"),
 		point.x, point.y, m_isDragging, m_isSelecting);
 #endif
 
@@ -6636,116 +5562,17 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 	CPoint linkReleasePoint = point;
 	linkReleasePoint.Offset(-linkViewRect.left, -linkViewRect.top);
 
-	// 处理页面内联文字批注浮动栏点击、调色板选择、手柄拖拽与框内选字释放
+	// 1. 处理页面内联文字批注浮动栏点击、调色板选择、手柄拖拽与框内选字释放
 	if (IsInlineTextAnnotVisible())
 	{
-		if (m_inlineAnnot.pressedColorSwatch >= 0)
+		bool needReleaseCapture = false;
+		bool needRefreshCursor = false;
+		if (m_inlineAnnotCtrl.OnLButtonUp(
+			linkReleasePoint, needReleaseCapture, needRefreshCursor))
 		{
-			const int pressedIdx = m_inlineAnnot.pressedColorSwatch;
-			m_inlineAnnot.pressedColorSwatch = -1;
-			if (::GetCapture() == GetSafeHwnd())
+			if (needReleaseCapture && ::GetCapture() == GetSafeHwnd())
 				::ReleaseCapture();
-			const int releaseIdx = HitTestInlineAnnotColorSwatch(linkReleasePoint);
-			if (releaseIdx == pressedIdx)
-			{
-				static const COLORREF kAnnotPalette[INLINE_ANNOT_SWATCH_COUNT] = {
-					RGB(0, 114, 206),
-					RGB(216, 43, 43),
-					RGB(32, 33, 36),
-					RGB(22, 148, 72),
-					RGB(230, 106, 18),
-					RGB(124, 58, 202),
-					RGB(198, 32, 104),
-					RGB(95, 107, 122)
-				};
-				m_inlineAnnot.color = kAnnotPalette[releaseIdx];
-				m_defaultAnnotTextColor = m_inlineAnnot.color;
-				m_inlineAnnot.colorPopupOpen = false;
-				SetStatusBarMessage(_T("文字批注：已更新字体颜色"));
-			}
-			if (m_inlineAnnotEdit.GetSafeHwnd())
-				m_inlineAnnotEdit.SetFocus();
-			InvalidateSelection();
-			return;
-		}
-
-		if (m_inlineAnnot.pressedToolbarBtn != INLINE_ANNOT_BTN_NONE)
-		{
-			const int pressedBtn = m_inlineAnnot.pressedToolbarBtn;
-			m_inlineAnnot.pressedToolbarBtn = INLINE_ANNOT_BTN_NONE;
-			if (::GetCapture() == GetSafeHwnd())
-				::ReleaseCapture();
-			const int releaseBtn = HitTestInlineAnnotToolbar(linkReleasePoint);
-			if (releaseBtn == pressedBtn)
-			{
-				if (releaseBtn == INLINE_ANNOT_BTN_COLOR)
-				{
-					m_inlineAnnot.colorPopupOpen = !m_inlineAnnot.colorPopupOpen;
-				}
-				else if (releaseBtn == INLINE_ANNOT_BTN_FONT_INC)
-				{
-					m_inlineAnnot.colorPopupOpen = false;
-					m_inlineAnnot.fontSizePt = min(48.0f, m_inlineAnnot.fontSizePt + 2.0f);
-					m_defaultAnnotFontSizePt = m_inlineAnnot.fontSizePt;
-					CString tip;
-					tip.Format(_T("文字批注：字号 %.0f pt"), m_inlineAnnot.fontSizePt);
-					SetStatusBarMessage(tip);
-				}
-				else if (releaseBtn == INLINE_ANNOT_BTN_FONT_DEC)
-				{
-					m_inlineAnnot.colorPopupOpen = false;
-					m_inlineAnnot.fontSizePt = max(8.0f, m_inlineAnnot.fontSizePt - 2.0f);
-					m_defaultAnnotFontSizePt = m_inlineAnnot.fontSizePt;
-					CString tip;
-					tip.Format(_T("文字批注：字号 %.0f pt"), m_inlineAnnot.fontSizePt);
-					SetStatusBarMessage(tip);
-				}
-				else if (releaseBtn == INLINE_ANNOT_BTN_CHAR_SPACE_INC)
-				{
-					m_inlineAnnot.colorPopupOpen = false;
-					m_inlineAnnot.charSpacingPt = min(24.0f, m_inlineAnnot.charSpacingPt + 1.2f);
-					m_defaultAnnotCharSpacingPt = m_inlineAnnot.charSpacingPt;
-					CString tip;
-					tip.Format(_T("文字批注：文字间距 +%.1f pt"), m_inlineAnnot.charSpacingPt);
-					SetStatusBarMessage(tip);
-				}
-				else if (releaseBtn == INLINE_ANNOT_BTN_CHAR_SPACE_DEC)
-				{
-					m_inlineAnnot.colorPopupOpen = false;
-					m_inlineAnnot.charSpacingPt = max(0.0f, m_inlineAnnot.charSpacingPt - 1.2f);
-					m_defaultAnnotCharSpacingPt = m_inlineAnnot.charSpacingPt;
-					CString tip;
-					tip.Format(_T("文字批注：文字间距 +%.1f pt"), m_inlineAnnot.charSpacingPt);
-					SetStatusBarMessage(tip);
-				}
-				else if (releaseBtn == INLINE_ANNOT_BTN_DELETE)
-				{
-					DeleteActiveInlineTextAnnot();
-					return;
-				}
-				else if (releaseBtn == INLINE_ANNOT_BTN_EXIT)
-				{
-					FinishInlineTextAnnot(false);
-					return;
-				}
-			}
-			if (m_inlineAnnot.active && m_inlineAnnotEdit.GetSafeHwnd())
-				m_inlineAnnotEdit.SetFocus();
-			InvalidateSelection();
-			return;
-		}
-
-		if (m_inlineAnnot.draggingMove || m_inlineAnnot.draggingResizeW || m_inlineAnnot.selectingText)
-		{
-			m_inlineAnnot.draggingMove = false;
-			m_inlineAnnot.draggingResizeW = false;
-			m_inlineAnnot.selectingText = false;
-			if (::GetCapture() == GetSafeHwnd())
-				::ReleaseCapture();
-			if (m_inlineAnnotEdit.GetSafeHwnd())
-				m_inlineAnnotEdit.SetFocus();
-			InvalidateSelection();
-			if (m_pdfView.GetSafeHwnd())
+			if (needRefreshCursor && m_pdfView.GetSafeHwnd())
 			{
 				SendMessage(WM_SETCURSOR,
 					reinterpret_cast<WPARAM>(m_pdfView.GetSafeHwnd()),
@@ -6755,7 +5582,7 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 		}
 	}
 
-	// 处理选中文本快捷操作条按钮释放
+	// 2. 处理选中文本快捷操作条按钮释放
 	if (m_pressedSelectionAction != SEL_BAR_NONE)
 	{
 		const int pressedSel = m_pressedSelectionAction;
@@ -6787,64 +5614,59 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 		return;
 	}
 
-	// 处理区域截图浮动工具栏点击或框选拖拽完成
-	if (m_isAreaCaptureMode)
+	// 3. 处理区域截图浮动工具栏点击或框选拖拽完成
+	if (m_areaCapture.IsActive())
 	{
-		if (m_pressedCaptureAction != CAPTURE_ACT_NONE)
+		CRect viewClient;
+		m_pdfView.GetClientRect(&viewClient);
+		CSize previewSize(0, 0);
+		int previewDpi = 300;
+		const auto outcome = m_areaCapture.EndPointerUp(
+			linkReleasePoint, viewClient, pDoc, m_layoutEngine, m_panOffset,
+			m_renderLock, previewSize, previewDpi);
+
+		if (outcome != CAreaCaptureController::ReleaseOutcome::None)
 		{
-			const int pressedAct = m_pressedCaptureAction;
-			m_pressedCaptureAction = CAPTURE_ACT_NONE;
 			if (::GetCapture() == GetSafeHwnd())
 				::ReleaseCapture();
-			const int releaseAct = HitTestCaptureActionBar(linkReleasePoint);
 			InvalidateSelection();
-			if (releaseAct == pressedAct)
-			{
-				if (releaseAct == CAPTURE_ACT_COPY)
-					CopyCapturedRegionToClipboard();
-				else if (releaseAct == CAPTURE_ACT_SAVE)
-					SaveCapturedRegionAsPng();
-				else if (releaseAct == CAPTURE_ACT_CANCEL)
-					CancelAreaCaptureMode(true);
-			}
-			return;
-		}
 
-		if (m_isDraggingCaptureRect)
-		{
-			CRect viewClient;
-			m_pdfView.GetClientRect(&viewClient);
-			m_captureEndView.x = max(0L, min(viewClient.right, linkReleasePoint.x));
-			m_captureEndView.y = max(0L, min(viewClient.bottom, linkReleasePoint.y));
-			m_isDraggingCaptureRect = false;
-			if (::GetCapture() == GetSafeHwnd())
-				::ReleaseCapture();
-
-			const CRect selRect = GetNormalizedCaptureViewRect();
-			CSize previewSize(0, 0);
-			int previewDpi = 300;
-			if (selRect.Width() >= 6 && selRect.Height() >= 6 &&
-				ComputeCapturePixelSizePreview(selRect, previewSize, previewDpi))
+			switch (outcome)
 			{
-				m_hasCaptureRect = true;
+			case CAreaCaptureController::ReleaseOutcome::ActionCopy:
+				CopyCapturedRegionToClipboard();
+				break;
+			case CAreaCaptureController::ReleaseOutcome::ActionSave:
+				SaveCapturedRegionAsPng();
+				break;
+			case CAreaCaptureController::ReleaseOutcome::ActionCancel:
+				CancelAreaCaptureMode(true);
+				break;
+			case CAreaCaptureController::ReleaseOutcome::RectSelected:
+			{
 				CString tip;
 				tip.Format(_T("已框选区域 (%d×%d px, %d DPI)：点击“复制截图”/按 Enter 复制，或点击“保存 PNG”"),
 					previewSize.cx, previewSize.cy, previewDpi);
 				SetStatusBarMessage(tip);
+				break;
 			}
-			else
-			{
-				m_hasCaptureRect = false;
+			case CAreaCaptureController::ReleaseOutcome::RectTooSmall:
 				SetStatusBarMessage(_T("区域截图模式：请在 PDF 页面有效内容区域内拖动鼠标框选，按 Esc 取消"));
+				break;
+			default:
+				break;
 			}
-			InvalidateSelection();
 			return;
 		}
 	}
 
-	if (linkHit.kind != PdfLinkKind::None && linkDocument == m_doc && linkViewRect.PtInRect(point) &&
-		abs(linkReleasePoint.x - m_linkPressPoint.x) <= 3 &&
-		abs(linkReleasePoint.y - m_linkPressPoint.y) <= 3)
+	// 4. 处理页面内/外部超链接点击释放
+	const int clickTol = DpiScalePx(3);
+	if (linkHit.kind != PdfLinkKind::None &&
+		linkDocument == pDoc->GetDocument() &&
+		linkViewRect.PtInRect(point) &&
+		abs(linkReleasePoint.x - m_linkPressPoint.x) <= clickTol &&
+		abs(linkReleasePoint.y - m_linkPressPoint.y) <= clickTol)
 	{
 		if (m_isSelecting)
 			ClearSelection();
@@ -6867,8 +5689,8 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 			if (linkHit.targetY >= 0.0f || linkHit.targetX >= 0.0f)
 			{
 				fz_rect bounds;
-				float scale;
-				int offsetX, offsetY;
+				float scale = 0.0f;
+				int offsetX = 0, offsetY = 0;
 				if (GetSelectionPageTransform(linkHit.targetPage, bounds, scale, offsetX, offsetY))
 				{
 					const int rotation = GetPageRotation(linkHit.targetPage);
@@ -6883,7 +5705,8 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 						localY = bounds.x1 - linkHit.targetX;
 					if (localY >= 0.0f)
 					{
-						ScrollToVerticalPosition(m_scrollPosition + offsetY + (int)(localY * scale) - 24);
+						ScrollToVerticalPosition(pDoc->GetScrollPosition() + offsetY +
+							static_cast<int>(localY * scale) - DpiScalePx(24));
 					}
 				}
 			}
@@ -6899,7 +5722,7 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 		}
 	}
 
-	// ★★★ 文本选择结束
+	// 5. 文本选择结束
 	if (m_isSelecting)
 	{
 		CRect pdfRect;
@@ -6909,31 +5732,26 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 		m_selEndView.Offset(-pdfRect.left, -pdfRect.top);
 		m_isSelecting = false;
 		UpdateSelectedText();
-		if (m_selectionTextPage && m_ctx)
+		if (m_selectionTextPage && m_selectionTextCtx)
 		{
 			CSingleLock lock(&m_renderLock, TRUE);
-			fz_drop_stext_page(m_ctx, m_selectionTextPage);
+			fz_drop_stext_page(m_selectionTextCtx, m_selectionTextPage);
 		}
 		m_selectionTextPage = nullptr;
+		m_selectionTextCtx = nullptr;
 		if (::GetCapture() == GetSafeHwnd())
 			::ReleaseCapture();
 
-		// 检查选择区域是否有效（至少有一定大小）
-		int dx = abs(m_selEndView.x - m_selStartView.x);
-		int dy = abs(m_selEndView.y - m_selStartView.y);
-		if ((dx > 3 || dy > 3) && !m_selectionQuads.empty() && !m_selectedText.IsEmpty())
+		const int dx = abs(m_selEndView.x - m_selStartView.x);
+		const int dy = abs(m_selEndView.y - m_selStartView.y);
+		const int minSelMove = DpiScalePx(3);
+		if ((dx > minSelMove || dy > minSelMove) &&
+			!m_selectionQuads.empty() && !m_selectedText.IsEmpty())
 		{
 			m_hasSelection = true;
-#ifdef _DEBUG
-			TRACE(_T("OnLButtonUp: 文本选择完成, start=(%d,%d), end=(%d,%d)\n"),
-				m_selStartView.x, m_selStartView.y, m_selEndView.x, m_selEndView.y);
-#endif
 		}
 		else
 		{
-#ifdef _DEBUG
-			TRACE(_T("OnLButtonUp: 选择区域太小，清除选择 dx=%d dy=%d\n"), dx, dy);
-#endif
 			ClearSelection();
 		}
 		InvalidateSelection();
@@ -6946,11 +5764,9 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 		return;
 	}
 
+	// 6. 结束抓手平移
 	if (m_isDragging && !(nFlags & MK_MBUTTON))
 	{
-#ifdef _DEBUG
-		TRACE(_T("OnLButtonUp: 结束PDF拖拽，恢复光标\n"));
-#endif
 		m_isDragging = false;
 		m_tempHandDrag = false;
 		if (::GetCapture() == GetSafeHwnd())
@@ -6969,7 +5785,8 @@ void CXiaoGongPDFDlg::OnLButtonUp(UINT nFlags, CPoint point)
 
 void CXiaoGongPDFDlg::OnMButtonDown(UINT nFlags, CPoint point)
 {
-	if (m_doc == nullptr || m_totalPages <= 0)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		CDialogEx::OnMButtonDown(nFlags, point);
 		return;
@@ -6991,7 +5808,7 @@ void CXiaoGongPDFDlg::OnMButtonDown(UINT nFlags, CPoint point)
 
 void CXiaoGongPDFDlg::OnMButtonUp(UINT nFlags, CPoint point)
 {
-	if (m_doc == nullptr)
+	if (!HasActiveOpenDocument())
 	{
 		m_isDragging = false;
 		m_tempHandDrag = false;
@@ -7029,18 +5846,14 @@ void CXiaoGongPDFDlg::OnCaptureChanged(CWnd* pWnd)
 		m_tempHandDrag = false;
 		m_pendingLinkHit = PdfLinkHit{};
 		m_pendingLinkDocument = nullptr;
-		m_pressedCaptureAction = CAPTURE_ACT_NONE;
 		m_pressedSelectionAction = SEL_BAR_NONE;
-		m_inlineAnnot.pressedToolbarBtn = INLINE_ANNOT_BTN_NONE;
-		m_inlineAnnot.pressedColorSwatch = -1;
-		m_inlineAnnot.draggingMove = false;
-		m_inlineAnnot.draggingResizeW = false;
-		m_inlineAnnot.selectingText = false;
-		if (m_isDraggingCaptureRect)
-		{
-			m_isDraggingCaptureRect = false;
+		m_inlineAnnotCtrl.OnCaptureLost();
+
+		bool needCaptureRedraw = false;
+		m_areaCapture.OnCaptureLost(needCaptureRedraw);
+		if (needCaptureRedraw)
 			InvalidateSelection();
-		}
+
 		if (m_isSelecting)
 		{
 			ClearSelection();
@@ -7068,7 +5881,8 @@ void CXiaoGongPDFDlg::OnMouseMove(UINT nFlags, CPoint point)
 			{
 				const int dx = cursor.x - m_windowDragStartScreen.x;
 				const int dy = cursor.y - m_windowDragStartScreen.y;
-				if (dx * dx + dy * dy < 25)
+				const int dragThreshold = DpiScalePx(5);
+				if (dx * dx + dy * dy < dragThreshold * dragThreshold)
 					return;
 				const int startWidth = m_windowDragStartRect.Width();
 				const double xRatio = startWidth > 0 ?
@@ -7079,7 +5893,7 @@ void CXiaoGongPDFDlg::OnMouseMove(UINT nFlags, CPoint point)
 				m_windowDragStartRect.OffsetRect(
 					cursor.x - m_windowDragStartRect.left -
 					static_cast<int>(xRatio * m_windowDragStartRect.Width()),
-					cursor.y - m_windowDragStartRect.top - TITLE_BAR_HEIGHT / 2);
+					cursor.y - m_windowDragStartRect.top - TitleBarHeight() / 2);
 				m_windowDragStartScreen = cursor;
 			}
 			SetWindowPos(nullptr,
@@ -7090,7 +5904,7 @@ void CXiaoGongPDFDlg::OnMouseMove(UINT nFlags, CPoint point)
 		}
 	}
 
-	// ★★★ 页面内联文字批注拖拽移动、右侧圆柄调宽、框内拖选与浮动栏悬停
+	// 1. 页面内联文字批注拖拽移动、右侧圆柄调宽、框内拖选与浮动栏悬停
 	if (IsInlineTextAnnotVisible() && m_pdfView.GetSafeHwnd())
 	{
 		CRect pdfRect;
@@ -7099,99 +5913,15 @@ void CXiaoGongPDFDlg::OnMouseMove(UINT nFlags, CPoint point)
 		CPoint pdfViewPoint = point;
 		pdfViewPoint.Offset(-pdfRect.left, -pdfRect.top);
 
-		if (m_inlineAnnot.draggingMove && (nFlags & MK_LBUTTON))
+		if (m_inlineAnnotCtrl.OnMouseMove(
+			nFlags, pdfViewPoint, m_panOffset, m_layoutEngine, m_isDragging))
 		{
-			fz_rect bounds = {};
-			float scale = 0.0f;
-			int offsetX = 0, offsetY = 0;
-			if (GetSelectionPageTransform(m_inlineAnnot.pageNumber, bounds, scale, offsetX, offsetY) &&
-				scale > 0.01f)
-			{
-				const int rot = GetPageRotation(m_inlineAnnot.pageNumber);
-				const float origW = bounds.x1 - bounds.x0;
-				const float origH = bounds.y1 - bounds.y0;
-				const float effW = (rot == 90 || rot == 270) ? origH : origW;
-				const float effH = (rot == 90 || rot == 270) ? origW : origH;
-				const float dxPt = static_cast<float>(pdfViewPoint.x - m_inlineAnnot.dragStartView.x) / scale;
-				const float dyPt = static_cast<float>(pdfViewPoint.y - m_inlineAnnot.dragStartView.y) / scale;
-				const float estH = max(m_inlineAnnot.fontSizePt * 1.5f,
-					m_inlineAnnot.boxViewRect.Height() / scale);
-				m_inlineAnnot.localXPt = max(2.0f, min(max(2.0f, effW - m_inlineAnnot.widthPt - 2.0f),
-					m_inlineAnnot.dragStartLocalXPt + dxPt));
-				m_inlineAnnot.localYPt = max(2.0f, min(max(2.0f, effH - estH - 2.0f),
-					m_inlineAnnot.dragStartLocalYPt + dyPt));
-				InvalidateSelection();
-			}
 			return;
-		}
-
-		if (m_inlineAnnot.draggingResizeW && (nFlags & MK_LBUTTON))
-		{
-			fz_rect bounds = {};
-			float scale = 0.0f;
-			int offsetX = 0, offsetY = 0;
-			if (GetSelectionPageTransform(m_inlineAnnot.pageNumber, bounds, scale, offsetX, offsetY) &&
-				scale > 0.01f)
-			{
-				const int rot = GetPageRotation(m_inlineAnnot.pageNumber);
-				const float origW = bounds.x1 - bounds.x0;
-				const float origH = bounds.y1 - bounds.y0;
-				const float effW = (rot == 90 || rot == 270) ? origH : origW;
-				const float dxPt = static_cast<float>(pdfViewPoint.x - m_inlineAnnot.dragStartView.x) / scale;
-				const float minW = max(44.0f, m_inlineAnnot.fontSizePt * 2.5f + 10.0f);
-				const float maxW = max(minW, effW - m_inlineAnnot.localXPt - 4.0f);
-				m_inlineAnnot.widthPt = max(minW, min(maxW, m_inlineAnnot.dragStartWidthPt + dxPt));
-				m_inlineAnnot.userResizedWidth = true;
-				InvalidateSelection();
-			}
-			return;
-		}
-
-		if (m_inlineAnnot.selectingText && (nFlags & MK_LBUTTON))
-		{
-			const int charIdx = HitTestInlineAnnotCharIndex(pdfViewPoint);
-			if (m_inlineAnnotEdit.GetSafeHwnd())
-			{
-				m_inlineAnnotEdit.SetSel(m_inlineAnnot.selectAnchorChar, charIdx);
-				m_inlineAnnot.caretVisible = true;
-			}
-			InvalidateSelection();
-			return;
-		}
-
-		if (!m_isDragging)
-		{
-			const int hoverBtn = HitTestInlineAnnotToolbar(pdfViewPoint);
-			const int hoverSwatch = m_inlineAnnot.colorPopupOpen ?
-				HitTestInlineAnnotColorSwatch(pdfViewPoint) : -1;
-			CRect resizeHit = m_inlineAnnot.resizeHandleViewRect;
-			if (!resizeHit.IsRectEmpty())
-				resizeHit.InflateRect(4, 4);
-			const bool hoverResize = !resizeHit.IsRectEmpty() && resizeHit.PtInRect(pdfViewPoint);
-			const bool hoverMove = !hoverResize &&
-				!m_inlineAnnot.moveHandleViewRect.IsRectEmpty() &&
-				m_inlineAnnot.moveHandleViewRect.PtInRect(pdfViewPoint);
-			const bool hoverBorder = !hoverResize && !hoverMove &&
-				HitTestInlineAnnotMoveBorder(pdfViewPoint);
-
-			if (hoverBtn != m_inlineAnnot.hoverToolbarBtn ||
-				hoverSwatch != m_inlineAnnot.hoverColorSwatch ||
-				hoverResize != m_inlineAnnot.hoverResizeHandle ||
-				hoverMove != m_inlineAnnot.hoverMoveHandle ||
-				hoverBorder != m_inlineAnnot.hoverBorderMove)
-			{
-				m_inlineAnnot.hoverToolbarBtn = hoverBtn;
-				m_inlineAnnot.hoverColorSwatch = hoverSwatch;
-				m_inlineAnnot.hoverResizeHandle = hoverResize;
-				m_inlineAnnot.hoverMoveHandle = hoverMove;
-				m_inlineAnnot.hoverBorderMove = hoverBorder;
-				InvalidateSelection();
-			}
 		}
 	}
 
-	// ★★★ 框选区域高清截图模式：更新框选矩形或悬浮操作按钮高亮
-	if (m_isAreaCaptureMode && m_pdfView.GetSafeHwnd())
+	// 2. 框选区域高清截图模式：更新框选矩形或悬浮操作按钮高亮
+	if (m_areaCapture.IsActive() && m_pdfView.GetSafeHwnd())
 	{
 		CRect pdfRect;
 		m_pdfView.GetWindowRect(&pdfRect);
@@ -7199,28 +5929,18 @@ void CXiaoGongPDFDlg::OnMouseMove(UINT nFlags, CPoint point)
 		CPoint pdfViewPoint = point;
 		pdfViewPoint.Offset(-pdfRect.left, -pdfRect.top);
 
-		if (m_isDraggingCaptureRect && (nFlags & MK_LBUTTON))
-		{
-			CRect viewClient;
-			m_pdfView.GetClientRect(&viewClient);
-			m_captureEndView.x = max(0L, min(viewClient.right, pdfViewPoint.x));
-			m_captureEndView.y = max(0L, min(viewClient.bottom, pdfViewPoint.y));
+		CRect viewClient;
+		m_pdfView.GetClientRect(&viewClient);
+		bool needRedraw = false;
+		const bool consumed = m_areaCapture.UpdatePointerMove(
+			nFlags, pdfViewPoint, viewClient, needRedraw);
+		if (needRedraw)
 			InvalidateSelection();
+		if (consumed)
 			return;
-		}
-
-		if (m_hasCaptureRect && !m_isDraggingCaptureRect)
-		{
-			const int hoverAct = HitTestCaptureActionBar(pdfViewPoint);
-			if (hoverAct != m_hoverCaptureAction)
-			{
-				m_hoverCaptureAction = hoverAct;
-				InvalidateSelection();
-			}
-		}
 	}
 
-	// ★★★ 文本选择模式：更新选择区域
+	// 3. 文本选择模式：更新选择区域
 	if (m_isSelecting && (nFlags & MK_LBUTTON))
 	{
 		CRect pdfRect;
@@ -7230,19 +5950,18 @@ void CXiaoGongPDFDlg::OnMouseMove(UINT nFlags, CPoint point)
 		CPoint pdfViewPoint = point;
 		pdfViewPoint.Offset(-pdfRect.left, -pdfRect.top);
 
-#ifdef _DEBUG
-		TRACE(_T("OnMouseMove: 选择中 endView=(%d,%d)\n"), pdfViewPoint.x, pdfViewPoint.y);
-#endif
-
 		m_selEndView = pdfViewPoint;
 		UpdateSelectedText();
 		InvalidateSelection();
 		return;
 	}
 
+	CPDFDocument* pDoc = GetActiveDocument();
+
+	// 4. 抓手拖拽平移页面
 	if (m_isDragging)
 	{
-		if (!((nFlags & MK_LBUTTON) || (nFlags & MK_MBUTTON)))
+		if (!((nFlags & MK_LBUTTON) || (nFlags & MK_MBUTTON)) || !pDoc || !pDoc->IsOpen())
 		{
 			m_isDragging = false;
 			m_tempHandDrag = false;
@@ -7259,24 +5978,27 @@ void CXiaoGongPDFDlg::OnMouseMove(UINT nFlags, CPoint point)
 			CPoint pdfViewPoint = point;
 			pdfViewPoint.Offset(-pdfRect.left, -pdfRect.top);
 
-			CPoint delta = pdfViewPoint - m_lastMousePos;
+			const CPoint delta = pdfViewPoint - m_lastMousePos;
 			m_lastMousePos = pdfViewPoint;
 			m_panOffset = CPoint(0, 0);
 
 			CRect viewRect;
 			m_pdfView.GetClientRect(&viewRect);
-			const int maxScrollY = max(0, m_totalScrollHeight - viewRect.Height());
+			const int maxScrollY = max(0, m_layoutEngine.GetTotalScrollHeight() - viewRect.Height());
 
-			const int oldScrollY = m_scrollPosition;
-			const int oldScrollX = m_scrollPositionH;
-			m_scrollPosition = max(0, min(maxScrollY, m_scrollPosition - delta.y));
+			const int oldScrollY = pDoc->GetScrollPosition();
+			const int oldScrollX = pDoc->GetHorizontalScrollPosition();
+			const int nextScrollY = max(0, min(maxScrollY, oldScrollY - delta.y));
 			const int horizContentWidth = GetVisibleHorizontalContentWidth(viewRect.Height());
 			const int maxScrollX = max(0, horizContentWidth - viewRect.Width());
-			m_scrollPositionH = max(0, min(maxScrollX, m_scrollPositionH - delta.x));
+			const int nextScrollX = max(0, min(maxScrollX, oldScrollX - delta.x));
+
+			pDoc->SetScrollPosition(nextScrollY);
+			pDoc->SetHorizontalScrollPosition(nextScrollX);
 
 			UpdateScrollBar();
 
-			if (m_scrollPosition != oldScrollY || m_scrollPositionH != oldScrollX)
+			if (nextScrollY != oldScrollY || nextScrollX != oldScrollX)
 			{
 				ClearActiveCaptureRect();
 				RenderVisiblePages();
@@ -7285,9 +6007,9 @@ void CXiaoGongPDFDlg::OnMouseMove(UINT nFlags, CPoint point)
 		}
 	}
 
-	// 普通悬停移动：更新选中文本浮动条高亮，并检测链接/批注在状态栏实时预览
-	if (m_doc && m_totalPages > 0 && !m_isAreaCaptureMode &&
-		!m_isSelecting && !m_isDragging && m_pdfView.GetSafeHwnd())
+	// 5. 普通悬停移动：更新选中文本浮动条高亮，并检测链接/批注在状态栏实时预览
+	if (pDoc && pDoc->IsOpen() && pDoc->GetTotalPages() > 0 &&
+		!m_areaCapture.IsActive() && !m_isSelecting && !m_isDragging && m_pdfView.GetSafeHwnd())
 	{
 		CRect pdfRect;
 		m_pdfView.GetWindowRect(&pdfRect);
@@ -7329,81 +6051,26 @@ void CXiaoGongPDFDlg::OnContextMenu(CWnd* pWnd, CPoint point)
 		return;
 	}
 
-	// 区域截图模式下右键即取消当前操作（符合主流交互直觉）
-	if (m_isAreaCaptureMode)
+	if (m_areaCapture.IsActive())
 	{
 		CancelAreaCaptureMode(true);
 		return;
 	}
 
-	if (!m_doc || m_totalPages <= 0)
+	CPDFDocument* pActiveDoc = GetActiveDocument();
+	if (!pActiveDoc || !pActiveDoc->IsOpen() || pActiveDoc->GetTotalPages() <= 0)
 		return;
 
 	CPoint menuScreenPt = point;
 	if (menuScreenPt.x == -1 && menuScreenPt.y == -1)
-	{
 		::GetCursorPos(&menuScreenPt);
-	}
 
 	CPoint viewPt = menuScreenPt;
 	m_pdfView.ScreenToClient(&viewPt);
 
-	// 在内联文字批注输入框内右键时弹出标准文本编辑菜单
 	if (IsInlineTextAnnotVisible() &&
-		!m_inlineAnnot.boxViewRect.IsRectEmpty() &&
-		m_inlineAnnot.boxViewRect.PtInRect(viewPt) &&
-		m_inlineAnnotEdit.GetSafeHwnd())
+		m_inlineAnnotCtrl.TryShowContextMenu(this, viewPt, menuScreenPt))
 	{
-		enum InlineEditMenuCmd
-		{
-			CMD_INLINE_CUT = 1,
-			CMD_INLINE_COPY,
-			CMD_INLINE_PASTE,
-			CMD_INLINE_SELECT_ALL,
-			CMD_INLINE_DELETE_ANNOT,
-			CMD_INLINE_FINISH
-		};
-		int selS = 0, selE = 0;
-		m_inlineAnnotEdit.GetSel(selS, selE);
-		const UINT hasSelFlag = (selS != selE) ? 0 : MF_GRAYED;
-		const UINT canPasteFlag = ::IsClipboardFormatAvailable(CF_UNICODETEXT) ? 0 : MF_GRAYED;
-		CMenu editPopup;
-		if (editPopup.CreatePopupMenu())
-		{
-			editPopup.AppendMenu(MF_STRING | hasSelFlag, CMD_INLINE_CUT, _T("剪切\tCtrl+X"));
-			editPopup.AppendMenu(MF_STRING | hasSelFlag, CMD_INLINE_COPY, _T("复制\tCtrl+C"));
-			editPopup.AppendMenu(MF_STRING | canPasteFlag, CMD_INLINE_PASTE, _T("粘贴\tCtrl+V"));
-			editPopup.AppendMenu(MF_STRING, CMD_INLINE_SELECT_ALL, _T("全选\tCtrl+A"));
-			editPopup.AppendMenu(MF_SEPARATOR);
-			editPopup.AppendMenu(MF_STRING, CMD_INLINE_DELETE_ANNOT, _T("删除该文字批注"));
-			editPopup.AppendMenu(MF_STRING, CMD_INLINE_FINISH, _T("完成并退出编辑\tEsc"));
-			const UINT editCmd = static_cast<UINT>(editPopup.TrackPopupMenu(
-				TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
-				menuScreenPt.x, menuScreenPt.y, this));
-			if (editCmd == CMD_INLINE_CUT)
-				m_inlineAnnotEdit.SendMessage(WM_CUT);
-			else if (editCmd == CMD_INLINE_COPY)
-				m_inlineAnnotEdit.SendMessage(WM_COPY);
-			else if (editCmd == CMD_INLINE_PASTE)
-				m_inlineAnnotEdit.SendMessage(WM_PASTE);
-			else if (editCmd == CMD_INLINE_SELECT_ALL)
-			{
-				m_inlineAnnotEdit.SetSel(0, -1);
-				InvalidateSelection();
-			}
-			else if (editCmd == CMD_INLINE_DELETE_ANNOT)
-			{
-				DeleteActiveInlineTextAnnot();
-				return;
-			}
-			else if (editCmd == CMD_INLINE_FINISH)
-			{
-				FinishInlineTextAnnot(false);
-				return;
-			}
-			if (m_inlineAnnot.active && m_inlineAnnotEdit.GetSafeHwnd())
-				m_inlineAnnotEdit.SetFocus();
-		}
 		return;
 	}
 
@@ -7443,8 +6110,7 @@ void CXiaoGongPDFDlg::OnContextMenu(CWnd* pWnd, CPoint point)
 		return;
 
 	bool hasTopGroup = false;
-	CPDFDocument* pActiveDoc = GetActiveDocument();
-	if (pActiveDoc && (pActiveDoc->CanNavigateBack() || pActiveDoc->CanNavigateForward()))
+	if (pActiveDoc->CanNavigateBack() || pActiveDoc->CanNavigateForward())
 	{
 		popup.AppendMenu(MF_STRING | (pActiveDoc->CanNavigateBack() ? 0 : MF_GRAYED),
 			CMD_CTX_NAV_BACK, _T("返回上一阅读位置\tAlt+←"));
@@ -7599,7 +6265,6 @@ BOOL CXiaoGongPDFDlg::OnSetCursor(CWnd* pWnd, UINT nHitTest, UINT message)
 	if (!pdfRect.PtInRect(point))
 		return CDialogEx::OnSetCursor(pWnd, nHitTest, message);
 
-	// 滚动条属于预览窗口的非客户区；非客户区始终显示箭头。
 	if (nHitTest != HTCLIENT)
 	{
 		::SetCursor(::LoadCursor(nullptr, IDC_ARROW));
@@ -7624,89 +6289,41 @@ BOOL CXiaoGongPDFDlg::OnSetCursor(CWnd* pWnd, UINT nHitTest, UINT message)
 		return TRUE;
 	}
 
-	if (!m_doc && m_documents.empty() && m_pdfView.IsHoveringWelcomeAction())
+	CPDFDocument* pDoc = GetActiveDocument();
+	const bool hasDoc = (pDoc != nullptr && pDoc->IsOpen() && pDoc->GetTotalPages() > 0);
+
+	if (!hasDoc && m_documents.empty() && m_pdfView.IsHoveringWelcomeAction())
 	{
 		::SetCursor(m_hHandCursor ? m_hHandCursor : ::LoadCursor(nullptr, IDC_HAND));
 		return TRUE;
 	}
 
-	if (m_doc && m_totalPages > 0 && IsHandPanModeActive())
+	if (hasDoc && IsHandPanModeActive())
 	{
 		::SetCursor(m_hHandCursor ? m_hHandCursor : ::LoadCursor(nullptr, IDC_HAND));
 		return TRUE;
 	}
 
-	// 区域截图模式下：悬浮操作栏按钮显示手型光标，其余位置显示十字准星
-	if (m_doc && m_totalPages > 0 && m_isAreaCaptureMode)
+	if (hasDoc && m_areaCapture.IsActive())
 	{
-		if (m_hasCaptureRect && !m_isDraggingCaptureRect &&
-			HitTestCaptureActionBar(point) != CAPTURE_ACT_NONE)
-		{
+		if (m_areaCapture.HitTestActionBar(point) != CAreaCaptureController::CAPTURE_ACT_NONE)
 			::SetCursor(m_hHandCursor ? m_hHandCursor : ::LoadCursor(nullptr, IDC_HAND));
-		}
 		else
-		{
 			::SetCursor(::LoadCursor(nullptr, IDC_CROSS));
-		}
 		return TRUE;
 	}
 
-	if (m_doc && m_totalPages > 0 && IsInlineTextAnnotVisible())
+	if (hasDoc && IsInlineTextAnnotVisible())
 	{
-		if (m_inlineAnnot.draggingMove)
+		HCURSOR hAnnotCursor = nullptr;
+		if (m_inlineAnnotCtrl.QueryCursor(point, m_hHandCursor, hAnnotCursor) && hAnnotCursor)
 		{
-			::SetCursor(::LoadCursor(nullptr, IDC_SIZEALL));
-			return TRUE;
-		}
-		if (m_inlineAnnot.draggingResizeW)
-		{
-			::SetCursor(::LoadCursor(nullptr, IDC_SIZEWE));
-			return TRUE;
-		}
-		if (m_inlineAnnot.colorPopupOpen && HitTestInlineAnnotColorSwatch(point) >= 0)
-		{
-			::SetCursor(m_hHandCursor ? m_hHandCursor : ::LoadCursor(nullptr, IDC_HAND));
-			return TRUE;
-		}
-		const int hitAnnotBtn = HitTestInlineAnnotToolbar(point);
-		if (hitAnnotBtn != INLINE_ANNOT_BTN_NONE)
-		{
-			const bool btnDisabled =
-				(hitAnnotBtn == INLINE_ANNOT_BTN_FONT_INC && m_inlineAnnot.fontSizePt >= 47.9f) ||
-				(hitAnnotBtn == INLINE_ANNOT_BTN_FONT_DEC && m_inlineAnnot.fontSizePt <= 8.1f) ||
-				(hitAnnotBtn == INLINE_ANNOT_BTN_CHAR_SPACE_INC && m_inlineAnnot.charSpacingPt >= 23.9f) ||
-				(hitAnnotBtn == INLINE_ANNOT_BTN_CHAR_SPACE_DEC && m_inlineAnnot.charSpacingPt <= 0.01f);
-			::SetCursor(btnDisabled ? ::LoadCursor(nullptr, IDC_ARROW) :
-				(m_hHandCursor ? m_hHandCursor : ::LoadCursor(nullptr, IDC_HAND)));
-			return TRUE;
-		}
-		if (!m_inlineAnnot.toolbarViewRect.IsRectEmpty() && m_inlineAnnot.toolbarViewRect.PtInRect(point))
-		{
-			::SetCursor(::LoadCursor(nullptr, IDC_ARROW));
-			return TRUE;
-		}
-		CRect resizeHit = m_inlineAnnot.resizeHandleViewRect;
-		if (!resizeHit.IsRectEmpty())
-			resizeHit.InflateRect(4, 4);
-		if (!resizeHit.IsRectEmpty() && resizeHit.PtInRect(point))
-		{
-			::SetCursor(::LoadCursor(nullptr, IDC_SIZEWE));
-			return TRUE;
-		}
-		if ((!m_inlineAnnot.moveHandleViewRect.IsRectEmpty() && m_inlineAnnot.moveHandleViewRect.PtInRect(point)) ||
-			HitTestInlineAnnotMoveBorder(point))
-		{
-			::SetCursor(::LoadCursor(nullptr, IDC_SIZEALL));
-			return TRUE;
-		}
-		if (!m_inlineAnnot.boxViewRect.IsRectEmpty() && m_inlineAnnot.boxViewRect.PtInRect(point))
-		{
-			::SetCursor(::LoadCursor(nullptr, IDC_IBEAM));
+			::SetCursor(hAnnotCursor);
 			return TRUE;
 		}
 	}
 
-	if (m_doc && m_totalPages > 0 && IsSelectionActionBarVisible() &&
+	if (hasDoc && IsSelectionActionBarVisible() &&
 		HitTestSelectionActionBar(point) != SEL_BAR_NONE)
 	{
 		::SetCursor(m_hHandCursor ? m_hHandCursor : ::LoadCursor(nullptr, IDC_HAND));
@@ -7716,10 +6333,10 @@ BOOL CXiaoGongPDFDlg::OnSetCursor(CWnd* pWnd, UINT nHitTest, UINT message)
 	bool overPage = false;
 	bool overLink = false;
 	bool overFreeTextAnnot = false;
-	if (m_doc && m_totalPages > 0)
+	if (hasDoc)
 	{
 		const int pageNumber = GetPageAtViewPoint(point, false);
-		if (pageNumber >= 0 && pageNumber < m_totalPages)
+		if (pageNumber >= 0 && pageNumber < pDoc->GetTotalPages())
 		{
 			overPage = true;
 			if (!m_isSelecting)
@@ -7756,239 +6373,33 @@ void CXiaoGongPDFDlg::ResetPanOffset()
 }
 
 // ============================================================================
-// 连续滚动模式实现
+// 连续滚动排版委托与页面渲染实现（O(1) LRU 缓存 + 智能保色夜间/深色柔和滤镜）
 // ============================================================================
 
-// 计算所有页面的位置和高度（支持单页连续与双页并排两种排版模式）
 void CXiaoGongPDFDlg::CalculatePagePositions(bool recalcScale)
 {
-	if (!m_doc || m_totalPages <= 0)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0 || !m_pdfView.GetSafeHwnd())
 		return;
 
-	m_pageYPositions.assign(m_totalPages, 0);
-	m_pageHeights.assign(m_totalPages, 0);
-	m_pageRowTops.assign(m_totalPages, 0);
-	m_pageRowHeights.assign(m_totalPages, 0);
-
-	// 获取预览区域宽度
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
-	int viewWidth = max(1, viewRect.Width() - 40);  // 留出左右边距各20像素
-
-	CPDFDocument* pDoc = GetActiveDocument();
-	if (pDoc && !pDoc->HasPageBoundsCache())
-	{
-		pDoc->CachePageseBounds();
-	}
-
-	auto getEffectivePagePtSize = [&](int pageIdx, float& outWidth, float& outHeight) -> bool
-	{
-		outWidth = 0.0f;
-		outHeight = 0.0f;
-		if (pDoc && pDoc->GetPageBounds(pageIdx, outWidth, outHeight) &&
-			outWidth > 0.0f && outHeight > 0.0f)
-		{
-			return true;
-		}
-		fz_page* page = nullptr;
-		bool ok = false;
-		fz_var(page);
-		fz_var(ok);
-		fz_try(m_ctx)
-		{
-			page = fz_load_page(m_ctx, m_doc, pageIdx);
-			if (page)
-			{
-				fz_rect bounds = fz_bound_page(m_ctx, page);
-				float w = bounds.x1 - bounds.x0;
-				float h = bounds.y1 - bounds.y0;
-				const int rotation = GetPageRotation(pageIdx);
-				if (rotation == 90 || rotation == 270)
-					std::swap(w, h);
-				outWidth = w;
-				outHeight = h;
-				ok = (w > 0.0f && h > 0.0f);
-			}
-		}
-		fz_always(m_ctx)
-		{
-			if (page)
-				fz_drop_page(m_ctx, page);
-		}
-		fz_catch(m_ctx)
-		{
-			ok = false;
-		}
-		return ok;
-	};
-
-	// 第一步：扫描所有排版行，获取最大行物理点宽度（双页模式下尾页单张亦预留双栏总宽）
-	float maxRowPtWidth = 0.0f;
-	const bool isTwoPageSpread = (m_layoutMode == LAYOUT_TWO_PAGE_SPREAD);
-	if (!isTwoPageSpread)
-	{
-		if (pDoc && pDoc->HasPageBoundsCache())
-		{
-			maxRowPtWidth = pDoc->GetMaxPageWidth();
-		}
-		else
-		{
-			for (int i = 0; i < m_totalPages; ++i)
-			{
-				float w = 0.0f, h = 0.0f;
-				if (getEffectivePagePtSize(i, w, h) && w > maxRowPtWidth)
-					maxRowPtWidth = w;
-			}
-		}
-	}
-	else
-	{
-		int idx = 0;
-		while (idx < m_totalPages)
-		{
-			int leftP = idx;
-			int rightP = -1;
-			GetLayoutRowPages(idx, leftP, rightP);
-			float wL = 0.0f, hL = 0.0f;
-			getEffectivePagePtSize(leftP, wL, hL);
-			float rowW = wL;
-			if (rightP >= 0)
-			{
-				float wR = 0.0f, hR = 0.0f;
-				getEffectivePagePtSize(rightP, wR, hR);
-				rowW += wR;
-			}
-			else
-			{
-				rowW += wL;
-			}
-			if (rowW > maxRowPtWidth)
-				maxRowPtWidth = rowW;
-			idx = (rightP >= 0) ? (rightP + 1) : (leftP + 1);
-		}
-	}
-
-	// 仅在需要时重新计算统一缩放比例
-	if (recalcScale)
-	{
-		const int rowGapPx = isTwoPageSpread ? SPREAD_GAP : 0;
-		const int availViewWidth = max(1, viewWidth - rowGapPx);
-		float baseScale = (maxRowPtWidth > 0.0f) ? ((float)availViewWidth / maxRowPtWidth * 0.95f) : 1.0f;
-		m_uniformScale = baseScale * m_customZoom;
-		if (m_zoomMode == ZOOM_FIT_WIDTH)
-		{
-			m_uniformScale = FitWidthScale(max(1, viewRect.Width() - rowGapPx), maxRowPtWidth);
-		}
-		if (m_zoomMode == ZOOM_FIT_PAGE)
-		{
-			const int viewHeight = max(1, viewRect.Height() - 40);
-			float fitScale = 0.0f;
-			int idx = 0;
-			while (idx < m_totalPages)
-			{
-				int leftP = idx;
-				int rightP = -1;
-				GetLayoutRowPages(idx, leftP, rightP);
-				float wL = 0.0f, hL = 0.0f;
-				const bool okL = getEffectivePagePtSize(leftP, wL, hL);
-				float rowPtW = wL;
-				float rowPtH = hL;
-				if (rightP >= 0)
-				{
-					float wR = 0.0f, hR = 0.0f;
-					if (getEffectivePagePtSize(rightP, wR, hR))
-					{
-						rowPtW += wR;
-						rowPtH = max(rowPtH, hR);
-					}
-				}
-				else if (isTwoPageSpread)
-				{
-					rowPtW += wL;
-				}
-				if (okL && rowPtW > 0.0f && rowPtH > 0.0f)
-				{
-					const int rowAvailW = max(1, viewWidth - (isTwoPageSpread ? SPREAD_GAP : 0));
-					const float rowScale = min((float)rowAvailW / rowPtW, (float)viewHeight / rowPtH);
-					if (fitScale == 0.0f || rowScale < fitScale)
-						fitScale = rowScale;
-				}
-				idx = (rightP >= 0) ? (rightP + 1) : (leftP + 1);
-			}
-			if (fitScale > 0.0f)
-				m_uniformScale = fitScale * 0.95f;
-		}
-	}
-
-	// 第二步：按排版行计算每页与每行的纵坐标及高度，不同高度对页在行内垂直居中
-	int currentY = PAGE_SPACING;
-	int maxRowWidthPx = 0;
-	int idx = 0;
-	while (idx < m_totalPages)
-	{
-		int leftP = idx;
-		int rightP = -1;
-		GetLayoutRowPages(idx, leftP, rightP);
-
-		float wL = 0.0f, hL = 0.0f;
-		getEffectivePagePtSize(leftP, wL, hL);
-		const int wLeftPx = ClampRenderDimension(wL * m_uniformScale);
-		const int hLeftPx = max(0, static_cast<int>(hL * m_uniformScale));
-
-		if (rightP >= 0)
-		{
-			float wR = 0.0f, hR = 0.0f;
-			getEffectivePagePtSize(rightP, wR, hR);
-			const int wRightPx = ClampRenderDimension(wR * m_uniformScale);
-			const int hRightPx = max(0, static_cast<int>(hR * m_uniformScale));
-			const int rowHeight = max(hLeftPx, hRightPx);
-			const int rowWidthPx = wLeftPx + SPREAD_GAP + wRightPx;
-
-			m_pageRowTops[leftP] = currentY;
-			m_pageRowTops[rightP] = currentY;
-			m_pageRowHeights[leftP] = rowHeight;
-			m_pageRowHeights[rightP] = rowHeight;
-			m_pageHeights[leftP] = hLeftPx;
-			m_pageHeights[rightP] = hRightPx;
-			m_pageYPositions[leftP] = currentY + (rowHeight - hLeftPx) / 2;
-			m_pageYPositions[rightP] = currentY + (rowHeight - hRightPx) / 2;
-
-			maxRowWidthPx = max(maxRowWidthPx, rowWidthPx);
-			currentY += rowHeight + PAGE_SPACING;
-			idx = rightP + 1;
-		}
-		else
-		{
-			m_pageRowTops[leftP] = currentY;
-			m_pageRowHeights[leftP] = hLeftPx;
-			m_pageHeights[leftP] = hLeftPx;
-			m_pageYPositions[leftP] = currentY;
-
-			const int soloRowWidthPx = isTwoPageSpread ?
-				(wLeftPx + SPREAD_GAP + wLeftPx) : wLeftPx;
-			maxRowWidthPx = max(maxRowWidthPx, soloRowWidthPx);
-			currentY += hLeftPx + PAGE_SPACING;
-			idx = leftP + 1;
-		}
-	}
-
-	m_totalScrollHeight = currentY;
-	m_totalScrollWidth = maxRowWidthPx;
-
-#ifdef _DEBUG
-	TRACE(_T("页面排版完成(layout=%d): 总高度=%d, 总宽度=%d\n"),
-		static_cast<int>(m_layoutMode), m_totalScrollHeight, m_totalScrollWidth);
-#endif
+	m_layoutEngine.CalculatePagePositions(pDoc, viewRect.Size(), m_dpi, recalcScale, &m_renderLock);
 }
 
 HBITMAP CXiaoGongPDFDlg::RenderContinuousPageToCache(int pageNumber, HDC hDC)
 {
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc || !m_ctx || !m_doc || pageNumber < 0 || pageNumber >= m_totalPages)
+	if (!pDoc || !pDoc->IsOpen() || pageNumber < 0 || pageNumber >= pDoc->GetTotalPages())
 		return nullptr;
-	CSingleLock lock(&m_renderLock, TRUE);
 
-	const int rotation = GetPageRotation(pageNumber);
+	CSingleLock lock(&m_renderLock, TRUE);
+	fz_context* ctx = pDoc->GetContext();
+	fz_document* doc = pDoc->GetDocument();
+	if (!ctx || !doc)
+		return nullptr;
+
+	const int rotation = pDoc->GetPageRotation(pageNumber);
 	float pageWidth = 0.0f;
 	float pageHeight = 0.0f;
 	fz_rect bounds = { 0 };
@@ -8002,20 +6413,20 @@ HBITMAP CXiaoGongPDFDlg::RenderContinuousPageToCache(int pageNumber, HDC hDC)
 		fz_var(bounds);
 		fz_var(gotBaseBounds);
 		fz_var(loadFailed);
-		fz_try(m_ctx)
+		fz_try(ctx)
 		{
-			pPage = fz_load_page(m_ctx, m_doc, pageNumber);
+			pPage = fz_load_page(ctx, doc, pageNumber);
 			if (!pPage)
-				fz_throw(m_ctx, FZ_ERROR_GENERIC, "Failed to load page");
-			bounds = fz_bound_page(m_ctx, pPage);
+				fz_throw(ctx, FZ_ERROR_GENERIC, "Failed to load page");
+			bounds = fz_bound_page(ctx, pPage);
 			gotBaseBounds = true;
 		}
-		fz_always(m_ctx)
+		fz_always(ctx)
 		{
 			if (pPage)
-				fz_drop_page(m_ctx, pPage);
+				fz_drop_page(ctx, pPage);
 		}
-		fz_catch(m_ctx)
+		fz_catch(ctx)
 		{
 			loadFailed = true;
 		}
@@ -8031,20 +6442,24 @@ HBITMAP CXiaoGongPDFDlg::RenderContinuousPageToCache(int pageNumber, HDC hDC)
 		}
 	}
 
-	const int width = ClampRenderDimension(pageWidth * m_uniformScale);
-	const int height = ClampRenderDimension(pageHeight * m_uniformScale);
-	const ::PageCacheKey key{ pageNumber, width, height, rotation };
-	auto& cache = pDoc->GetPageCache();
-	auto& order = pDoc->GetCacheOrder();
-	auto it = cache.find(key);
-	if (it != cache.end() && it->second.hBitmap)
-	{
-		order.remove(key);
-		order.push_back(key);
-		return it->second.hBitmap;
-	}
+	const float uniformScale = pDoc->GetUniformScale();
+	if (uniformScale <= 0.0f)
+		return nullptr;
 
-	// 直接创建 32-bit BGRA DIBSection，并交给 MuPDF 的 fz_device_bgr 零拷贝渲染
+	const int width = ClampRenderDimension(pageWidth * uniformScale);
+	const int height = ClampRenderDimension(pageHeight * uniformScale);
+	const PageRenderTheme theme = CurrentPageRenderTheme();
+	const ::PageCacheKey key{
+		pageNumber,
+		width,
+		height,
+		rotation,
+		static_cast<unsigned char>(theme)
+	};
+
+	if (HBITMAP hCached = pDoc->FindCachedPageBitmap(key))
+		return hCached;
+
 	BITMAPINFO bmi = { 0 };
 	bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
 	bmi.bmiHeader.biWidth = width;
@@ -8069,34 +6484,34 @@ HBITMAP CXiaoGongPDFDlg::RenderContinuousPageToCache(int pageNumber, HDC hDC)
 	fz_var(pPixmap);
 	fz_var(pDev);
 	fz_var(rendered);
-	fz_try(m_ctx)
+	fz_try(ctx)
 	{
 		fz_display_list* pList = pDoc->GetDisplayList(pageNumber);
 		if (!pList)
-			fz_throw(m_ctx, FZ_ERROR_GENERIC, "Failed to create display list");
-		pPixmap = fz_new_pixmap_with_data(m_ctx, fz_device_bgr(m_ctx),
+			fz_throw(ctx, FZ_ERROR_GENERIC, "Failed to create display list");
+		pPixmap = fz_new_pixmap_with_data(ctx, fz_device_bgr(ctx),
 			width, height, nullptr, 1, width * 4, pBits);
-		fz_clear_pixmap_with_value(m_ctx, pPixmap, 0xff);
-		fz_matrix ctm = BuildPageRenderMatrix(bounds, m_uniformScale, rotation);
-		pDev = fz_new_draw_device(m_ctx, ctm, pPixmap);
-		fz_run_display_list(m_ctx, pList, pDev, fz_identity, fz_infinite_rect, nullptr);
-		fz_close_device(m_ctx, pDev);
+		fz_clear_pixmap_with_value(ctx, pPixmap, 0xff);
+		const fz_matrix ctm = BuildPageRenderMatrix(bounds, uniformScale, rotation);
+		pDev = fz_new_draw_device(ctx, ctm, pPixmap);
+		fz_run_display_list(ctx, pList, pDev, fz_identity, fz_infinite_rect, nullptr);
+		fz_close_device(ctx, pDev);
 		rendered = true;
 	}
-	fz_always(m_ctx)
+	fz_always(ctx)
 	{
 		if (pDev)
 		{
-			fz_drop_device(m_ctx, pDev);
+			fz_drop_device(ctx, pDev);
 			pDev = nullptr;
 		}
 		if (pPixmap)
 		{
-			fz_drop_pixmap(m_ctx, pPixmap);
+			fz_drop_pixmap(ctx, pPixmap);
 			pPixmap = nullptr;
 		}
 	}
-	fz_catch(m_ctx)
+	fz_catch(ctx)
 	{
 		rendered = false;
 	}
@@ -8107,65 +6522,81 @@ HBITMAP CXiaoGongPDFDlg::RenderContinuousPageToCache(int pageNumber, HDC hDC)
 		return nullptr;
 	}
 
-	auto existingIt = cache.find(key);
-	if (existingIt != cache.end())
-	{
-		if (existingIt->second.hBitmap)
-			::DeleteObject(existingIt->second.hBitmap);
-		existingIt->second.hBitmap = hBitmap;
-		order.remove(key);
-	}
-	else
-	{
-		cache[key] = ::PageCacheItem{ hBitmap };
-	}
-	order.push_back(key);
-	TrimBitmapCache(cache, order, true, PAGE_CACHE_BUDGET, 50);
+	ApplyThemeFilterToBitmapBits(theme, pBits, width, height, width * 4);
+	const size_t bmpBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+	pDoc->PutCachedPageBitmap(key, hBitmap, bmpBytes);
 	return hBitmap;
 }
 
 void CXiaoGongPDFDlg::PrefetchNearbyPages()
 {
-	if (!m_doc || m_totalPages <= 0 ||
-		(int)m_pageYPositions.size() != m_totalPages ||
-		(int)m_pageHeights.size() != m_totalPages)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || !m_pdfView.GetSafeHwnd())
 		return;
+
+	const int totalPages = pDoc->GetTotalPages();
+	const auto& pageYPositions = m_layoutEngine.GetPageYPositions();
+	const auto& pageHeights = m_layoutEngine.GetPageHeights();
+	if (totalPages <= 0 ||
+		static_cast<int>(pageYPositions.size()) != totalPages ||
+		static_cast<int>(pageHeights.size()) != totalPages)
+	{
+		return;
+	}
+
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
-	int screenHeight = viewRect.Height();
+	const int screenHeight = viewRect.Height();
 	if (screenHeight <= 0)
 		return;
-	int top = max(0, m_scrollPosition - 2 * screenHeight);
-	int bottom = m_scrollPosition + 3 * screenHeight;
-	int center = m_scrollPosition + screenHeight / 2;
+
+	const int scrollPos = pDoc->GetScrollPosition();
+	const float uniformScale = pDoc->GetUniformScale();
+	if (uniformScale <= 0.0f)
+		return;
+
+	const int top = max(0, scrollPos - 2 * screenHeight);
+	const int bottom = scrollPos + 3 * screenHeight;
+	const int center = scrollPos + screenHeight / 2;
+	const unsigned char themeByte = static_cast<unsigned char>(CurrentPageRenderTheme());
+
 	int bestPage = -1;
 	int bestDistance = INT_MAX;
-	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc)
-		return;
-	for (int i = 0; i < m_totalPages; ++i)
 	{
-		int pageTop = m_pageYPositions[i];
-		int pageBottom = pageTop + m_pageHeights[i];
-		if (pageBottom < top || pageTop > bottom ||
-			(pageBottom >= m_scrollPosition && pageTop <= m_scrollPosition + screenHeight))
-			continue;
-		float width = 0.0f, height = 0.0f;
-		if (!pDoc->GetPageBounds(i, width, height))
-			continue;
-		::PageCacheKey key{ i, ClampRenderDimension(width * m_uniformScale),
-			ClampRenderDimension(height * m_uniformScale), GetPageRotation(i) };
-		if (pDoc->GetPageCache().find(key) != pDoc->GetPageCache().end())
-			continue;
-		int distance = abs((pageTop + pageBottom) / 2 - center);
-		if (distance < bestDistance)
+		CSingleLock lock(&m_renderLock, TRUE);
+		for (int i = 0; i < totalPages; ++i)
 		{
-			bestPage = i;
-			bestDistance = distance;
+			const int pageTop = pageYPositions[i];
+			const int pageBottom = pageTop + pageHeights[i];
+			if (pageBottom < top || pageTop > bottom ||
+				(pageBottom >= scrollPos && pageTop <= scrollPos + screenHeight))
+			{
+				continue;
+			}
+			float width = 0.0f, height = 0.0f;
+			if (!pDoc->GetPageBounds(i, width, height))
+				continue;
+			const ::PageCacheKey key{
+				i,
+				ClampRenderDimension(width * uniformScale),
+				ClampRenderDimension(height * uniformScale),
+				pDoc->GetPageRotation(i),
+				themeByte
+			};
+			if (pDoc->HasCachedPageBitmap(key))
+				continue;
+			const int distance = abs((pageTop + pageBottom) / 2 - center);
+			if (distance < bestDistance)
+			{
+				bestPage = i;
+				bestDistance = distance;
+			}
 		}
 	}
+
 	if (bestPage < 0)
 		return;
+
 	CDC* pDC = m_pdfView.GetDC();
 	if (!pDC)
 		return;
@@ -8175,47 +6606,47 @@ void CXiaoGongPDFDlg::PrefetchNearbyPages()
 		SetTimer(TIMER_ID_PAGE_PREFETCH, 30, nullptr);
 }
 
-// 渲染可见的页面
 void CXiaoGongPDFDlg::RenderVisiblePages()
 {
-	// 添加更严格的边界检查，防止切换PDF时vector越界
-	if (!m_doc || m_totalPages <= 0 || m_pageYPositions.empty())
+	CPDFDocument* pActiveDoc = GetActiveDocument();
+	if (!pActiveDoc || !pActiveDoc->IsOpen() || !m_pdfView.GetSafeHwnd())
 		return;
 
-	// 确保vector大小与总页数匹配，避免切换文档时的时序问题导致越界
-	if ((int)m_pageYPositions.size() < m_totalPages ||
-		(int)m_pageHeights.size() < m_totalPages ||
-		(int)m_pageRowTops.size() < m_totalPages)
+	const int totalPages = pActiveDoc->GetTotalPages();
+	const auto& pageYPositions = m_layoutEngine.GetPageYPositions();
+	const auto& pageHeights = m_layoutEngine.GetPageHeights();
+	const auto& pageRowTops = m_layoutEngine.GetPageRowTops();
+	if (totalPages <= 0 || pageYPositions.empty())
+		return;
+
+	if (static_cast<int>(pageYPositions.size()) < totalPages ||
+		static_cast<int>(pageHeights.size()) < totalPages ||
+		static_cast<int>(pageRowTops.size()) < totalPages)
 	{
 #ifdef _DEBUG
-		TRACE(_T("RenderVisiblePages: vector大小不匹配，跳过渲染。m_totalPages=%d, m_pageYPositions.size()=%d, m_pageHeights.size()=%d\n"),
-			m_totalPages, (int)m_pageYPositions.size(), (int)m_pageHeights.size());
+		TRACE(_T("RenderVisiblePages: vector大小不匹配，跳过渲染。totalPages=%d, yPos=%d\n"),
+			totalPages, static_cast<int>(pageYPositions.size()));
 #endif
 		return;
 	}
 
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
-	int viewHeight = viewRect.Height();
-	int viewWidth = viewRect.Width();
+	const int viewHeight = viewRect.Height();
+	const int viewWidth = viewRect.Width();
 	if (viewWidth <= 0 || viewHeight <= 0)
 		return;
 
-	// 计算可见范围
-	int visibleTop = m_scrollPosition;
-	int visibleBottom = m_scrollPosition + viewHeight;
+	pActiveDoc->TouchActive();
 
-#ifdef _DEBUG
-	TRACE(_T("RenderVisiblePages: viewSize=(%d,%d), visibleTop=%d\n"),
-		viewWidth, viewHeight, visibleTop);
-#endif
+	const int scrollPos = pActiveDoc->GetScrollPosition();
+	const int scrollPosH = pActiveDoc->GetHorizontalScrollPosition();
+	const float uniformScale = pActiveDoc->GetUniformScale();
+	const int visibleTop = scrollPos;
+	const int visibleBottom = scrollPos + viewHeight;
+	const int pageSpacing = CPDFLayoutEngine::PageSpacing(m_dpi);
 
-	// 创建内存DC和位图
 	CSingleLock lock(&m_renderLock, TRUE);
-
-	CPDFDocument* pActiveDoc = GetActiveDocument();
-	if (!pActiveDoc)
-		return;
 
 	CDC* pDC = m_pdfView.GetDC();
 	if (!pDC)
@@ -8230,40 +6661,41 @@ void CXiaoGongPDFDlg::RenderVisiblePages()
 	}
 	CBitmap* pOldBmp = memDC.SelectObject(&bmp);
 
-	// 填充背景色
 	memDC.FillSolidRect(0, 0, viewWidth, viewHeight, ViewBgColor());
 
-	auto firstVisibleIt = std::lower_bound(m_pageRowTops.begin(),
-		m_pageRowTops.begin() + m_totalPages, visibleTop);
-	int firstVisibleIndex = (int)(firstVisibleIt - m_pageRowTops.begin());
-	if (firstVisibleIndex >= m_totalPages)
-		firstVisibleIndex = m_totalPages - 1;
+	auto firstVisibleIt = std::lower_bound(pageRowTops.begin(),
+		pageRowTops.begin() + totalPages, visibleTop);
+	int firstVisibleIndex = static_cast<int>(firstVisibleIt - pageRowTops.begin());
+	if (firstVisibleIndex >= totalPages)
+		firstVisibleIndex = totalPages - 1;
 	if (firstVisibleIndex > 0)
 		--firstVisibleIndex;
 	while (firstVisibleIndex > 0 &&
-		m_pageRowTops[firstVisibleIndex - 1] == m_pageRowTops[firstVisibleIndex])
+		pageRowTops[firstVisibleIndex - 1] == pageRowTops[firstVisibleIndex])
 	{
 		--firstVisibleIndex;
 	}
 
-	auto lastVisibleIt = std::upper_bound(m_pageRowTops.begin(),
-		m_pageRowTops.begin() + m_totalPages, visibleBottom + PAGE_SPACING);
-	int lastVisibleIndex = (int)(lastVisibleIt - m_pageRowTops.begin());
-	if (lastVisibleIndex < m_totalPages - 1)
+	auto lastVisibleIt = std::upper_bound(pageRowTops.begin(),
+		pageRowTops.begin() + totalPages, visibleBottom + pageSpacing);
+	int lastVisibleIndex = static_cast<int>(lastVisibleIt - pageRowTops.begin());
+	if (lastVisibleIndex < totalPages - 1)
 		++lastVisibleIndex;
-	while (lastVisibleIndex + 1 < m_totalPages &&
-		m_pageRowTops[lastVisibleIndex + 1] == m_pageRowTops[lastVisibleIndex])
+	while (lastVisibleIndex + 1 < totalPages &&
+		pageRowTops[lastVisibleIndex + 1] == pageRowTops[lastVisibleIndex])
 	{
 		++lastVisibleIndex;
 	}
 
-	// 渲染所有可见的页面
-	for (int i = firstVisibleIndex; i < m_totalPages && i <= lastVisibleIndex; ++i)
-	{
-		int pageY = m_pageYPositions[i];
-		int pageHeight = m_pageHeights[i];
+	const auto& matchesByPage = pActiveDoc->GetSearchMatchesByPage();
+	const auto& searchMatches = pActiveDoc->GetSearchMatches();
+	const int curMatchIdx = pActiveDoc->GetCurrentMatchIndex();
 
-		// 检查页面是否可见
+	for (int i = firstVisibleIndex; i < totalPages && i <= lastVisibleIndex; ++i)
+	{
+		const int pageY = pageYPositions[i];
+		const int pageHeight = pageHeights[i];
+
 		if (pageY + pageHeight < visibleTop || pageY > visibleBottom)
 			continue;
 
@@ -8274,20 +6706,22 @@ void CXiaoGongPDFDlg::RenderVisiblePages()
 		BITMAP bmpInfo = { 0 };
 		if (!::GetObject(hBitmap, sizeof(bmpInfo), &bmpInfo) ||
 			bmpInfo.bmWidth <= 0 || bmpInfo.bmHeight == 0)
+		{
 			continue;
+		}
 		const int width = bmpInfo.bmWidth;
 		const int height = abs(bmpInfo.bmHeight);
-		const int rotation = GetPageRotation(i);
+		const int rotation = pActiveDoc->GetPageRotation(i);
 
 		const std::vector<int>* pMatchIndices =
-			(i >= 0 && i < (int)m_searchMatchesByPage.size()) ? &m_searchMatchesByPage[i] : nullptr;
+			(i >= 0 && i < static_cast<int>(matchesByPage.size())) ? &matchesByPage[i] : nullptr;
 		const bool pageHasHighlights = pMatchIndices && !pMatchIndices->empty();
 		fz_rect bounds = { 0 };
 		const bool gotBaseBounds = pageHasHighlights && TryGetPageBaseBounds(i, bounds);
 
 		CDC pageDC;
 		pageDC.CreateCompatibleDC(&memDC);
-		HBITMAP oldPageBmp = (HBITMAP)pageDC.SelectObject(hBitmap);
+		HBITMAP oldPageBmp = static_cast<HBITMAP>(pageDC.SelectObject(hBitmap));
 
 		int destX = 0;
 		int destY = 0;
@@ -8295,36 +6729,25 @@ void CXiaoGongPDFDlg::RenderVisiblePages()
 		{
 			destY = pageY - visibleTop + m_panOffset.y;
 			destX = (width < viewWidth ? (viewWidth - width) / 2 :
-				-min(m_scrollPositionH, width - viewWidth)) + m_panOffset.x;
+				-min(scrollPosH, width - viewWidth)) + m_panOffset.x;
 		}
 
-#ifdef _DEBUG
-		TRACE(_T("  Page %d: pageY=%d, size=(%d,%d), dest=(%d,%d)\n"),
-			i, pageY, width, height, destX, destY);
-#endif
-
-		const DWORD pageRop = m_readingMode == READING_NIGHT ? NOTSRCCOPY : SRCCOPY;
-		memDC.BitBlt(destX, destY, width, height, &pageDC, 0, 0, pageRop);
+		// 夜间/深色柔和滤镜已在缓存生成时按像素保色处理，此处始终直接 SRCCOPY 合成，避免 NOTSRCCOPY 负片失真
+		memDC.BitBlt(destX, destY, width, height, &pageDC, 0, 0, SRCCOPY);
 
 		if (pageHasHighlights && pMatchIndices && gotBaseBounds)
 		{
 			for (int matchIdx : *pMatchIndices)
 			{
+				if (matchIdx < 0 || matchIdx >= static_cast<int>(searchMatches.size()))
+					continue;
 				CRect highlightRect = TransformQuadToBitmapRect(
-					m_searchMatches[matchIdx].quad, bounds, rotation, m_uniformScale);
+					searchMatches[matchIdx].quad, bounds, rotation, uniformScale);
 				highlightRect.OffsetRect(destX, destY);
 				if (highlightRect.IsRectEmpty() || highlightRect.Width() <= 0 || highlightRect.Height() <= 0)
-				{
 					continue;
-				}
 
-#ifdef _DEBUG
-				TRACE(_T("Page %d, Match %d: rect=(%d,%d,%d,%d), rotation=%d, scale=%.3f\n"),
-					i, matchIdx, highlightRect.left, highlightRect.top,
-					highlightRect.right, highlightRect.bottom, rotation, m_uniformScale);
-#endif
-
-				COLORREF fillColor = (matchIdx == m_currentMatchIndex) ? RGB(255, 150, 0) : RGB(255, 200, 0);
+				const COLORREF fillColor = (matchIdx == curMatchIdx) ? RGB(255, 150, 0) : RGB(255, 200, 0);
 
 				CDC tempDC;
 				tempDC.CreateCompatibleDC(&memDC);
@@ -8333,10 +6756,10 @@ void CXiaoGongPDFDlg::RenderVisiblePages()
 				CBitmap* pOldTempBmp = tempDC.SelectObject(&tempBmp);
 				tempDC.FillSolidRect(0, 0, highlightRect.Width(), highlightRect.Height(), fillColor);
 
-				BLENDFUNCTION bf;
+				BLENDFUNCTION bf = {};
 				bf.BlendOp = AC_SRC_OVER;
 				bf.BlendFlags = 0;
-				bf.SourceConstantAlpha = (matchIdx == m_currentMatchIndex) ? 200 : 180;
+				bf.SourceConstantAlpha = (matchIdx == curMatchIdx) ? 200 : 180;
 				bf.AlphaFormat = 0;
 				memDC.AlphaBlend(highlightRect.left, highlightRect.top,
 					highlightRect.Width(), highlightRect.Height(),
@@ -8355,74 +6778,38 @@ void CXiaoGongPDFDlg::RenderVisiblePages()
 		pageDC.SelectObject(oldPageBmp);
 	}
 
-	// ★★★ 保存位图并设置到控件（这样控件可以自动处理重绘）
-	// 将内存DC中的位图分离并保存
 	memDC.SelectObject(pOldBmp);
+	HBITMAP hNewBitmap = static_cast<HBITMAP>(bmp.Detach());
 
-	// 直接接管离屏位图句柄，避免整屏 CopyImage 带来的额外拷贝。
-	HBITMAP hNewBitmap = (HBITMAP)bmp.Detach();
-
-	// ★★★ 先设置新位图到控件，再删除旧位图，避免快速拖动时出现闪白
 	if (hNewBitmap)
 	{
-#ifdef _DEBUG
-		TRACE(_T("RenderVisiblePages: 开始更新位图...\n"));
-#endif
-		// ★★★ 先调用 SetDisplayBitmap 再删除旧位图：
-		// SetDisplayBitmap 只存句柄 + InvalidateRect(FALSE)，完全不走 CStatic 内部逻辑，无白闪风险
 		m_pdfView.SetDisplayBitmap(hNewBitmap);
-
-		// 在设置新位图之后再删除旧位图，确保控件始终有有效的位图可以显示
 		SafeDeleteBitmap(m_hContinuousViewBitmap);
-
-#ifdef _DEBUG
-		TRACE(_T("RenderVisiblePages: 位图更新完成，准备刷新显示...\n"));
-#endif
-
-		// 保存新位图句柄
 		m_hContinuousViewBitmap = hNewBitmap;
-
-		// ★★★ 手动触发一次重绘，使用 RedrawWindow 确保立即显示
 		m_pdfView.RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_NOERASE);
-
-#ifdef _DEBUG
-		TRACE(_T("RenderVisiblePages: 已触发重绘\n"));
-#endif
 	}
-	else
-	{
-		// 创建失败，保持原有位图
-#ifdef _DEBUG
-		TRACE(_T("RenderVisiblePages: detach bitmap failed\n"));
-#endif
-	}
-
-#ifdef _DEBUG
-	CRect ctrlRect;
-	m_pdfView.GetClientRect(&ctrlRect);
-	TRACE(_T("m_pdfView control size: (%d,%d), bitmap size: (%d,%d)\n"),
-		ctrlRect.Width(), ctrlRect.Height(), viewWidth, viewHeight);
-#endif
 
 	m_pdfView.ReleaseDC(pDC);
+	lock.Unlock();
+
 	KillTimer(TIMER_ID_PAGE_PREFETCH);
 	SetTimer(TIMER_ID_PAGE_PREFETCH, 180, nullptr);
 
-	// 更新当前页（双页并排同行内若用户主动跳到右侧页则保留其页码，跨行滚动时自动更新）
-	int newCurrentPage = GetPageAtPosition(m_scrollPosition + viewHeight / 2);
-	if (newCurrentPage != m_currentPage && newCurrentPage >= 0 && newCurrentPage < m_totalPages &&
-		!IsSameLayoutRow(m_currentPage, newCurrentPage))
+	const int curPage = pActiveDoc->GetCurrentPage();
+	const int newCurrentPage = GetPageAtPosition(scrollPos + viewHeight / 2);
+	if (newCurrentPage != curPage && newCurrentPage >= 0 && newCurrentPage < totalPages &&
+		!IsSameLayoutRow(curPage, newCurrentPage))
 	{
-		m_currentPage = newCurrentPage;
+		pActiveDoc->SetCurrentPage(newCurrentPage);
 		UpdatePageControls();
-		m_thumbnailListWnd.SetCurrentPage(m_currentPage, true);
+		m_thumbnailListWnd.SetCurrentPage(newCurrentPage, true);
 	}
 }
 
-// 垂直滚动条消息处理
 void CXiaoGongPDFDlg::OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 {
-	if (!m_doc)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen())
 	{
 		CDialogEx::OnVScroll(nSBCode, nPos, pScrollBar);
 		return;
@@ -8431,7 +6818,8 @@ void CXiaoGongPDFDlg::OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
 	const int pageSize = viewRect.Height();
-	int newPos = m_scrollPosition;
+	const int lineStep = DpiScalePx(40);
+	int newPos = pDoc->GetScrollPosition();
 
 	switch (nSBCode)
 	{
@@ -8439,13 +6827,13 @@ void CXiaoGongPDFDlg::OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 		newPos = 0;
 		break;
 	case SB_BOTTOM:
-		newPos = max(0, m_totalScrollHeight - pageSize);
+		newPos = max(0, m_layoutEngine.GetTotalScrollHeight() - pageSize);
 		break;
 	case SB_LINEUP:
-		newPos -= 40;
+		newPos -= lineStep;
 		break;
 	case SB_LINEDOWN:
-		newPos += 40;
+		newPos += lineStep;
 		break;
 	case SB_PAGEUP:
 		newPos -= pageSize;
@@ -8456,136 +6844,16 @@ void CXiaoGongPDFDlg::OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 	case SB_THUMBPOSITION:
 	case SB_THUMBTRACK:
 	default:
-		// m_pdfView 原生滚动条始终隐藏（改用 CPDFScrollBar），忽略驱动合成的 SB_THUMBTRACK 以防跳回首页
 		return;
 	}
 
 	ScrollToVerticalPosition(newPos);
 }
 
-int CXiaoGongPDFDlg::GetLayoutRowPixelWidth(int pageNumber) const
-{
-	if (!m_doc || pageNumber < 0 || pageNumber >= m_totalPages)
-		return 0;
-
-	const CPDFDocument* pDoc = (m_activeDocIndex >= 0 &&
-		m_activeDocIndex < static_cast<int>(m_documents.size())) ?
-		m_documents[m_activeDocIndex] : nullptr;
-	if (!pDoc)
-		return 0;
-
-	int leftP = pageNumber;
-	int rightP = -1;
-	GetLayoutRowPages(pageNumber, leftP, rightP);
-
-	float wL = 0.0f, hL = 0.0f;
-	if (!pDoc->GetPageBounds(leftP, wL, hL))
-		return 0;
-
-	const int leftWidthPx = ClampRenderDimension(wL * m_uniformScale);
-	int rowW = leftWidthPx;
-	if (rightP >= 0)
-	{
-		float wR = 0.0f, hR = 0.0f;
-		if (!pDoc->GetPageBounds(rightP, wR, hR))
-			return 0;
-		rowW += SPREAD_GAP + ClampRenderDimension(wR * m_uniformScale);
-	}
-	else if (m_layoutMode == LAYOUT_TWO_PAGE_SPREAD)
-	{
-		rowW += SPREAD_GAP + leftWidthPx;
-	}
-	return rowW;
-}
-
-int CXiaoGongPDFDlg::GetVisibleHorizontalContentWidth(int viewHeight) const
-{
-	if (!m_doc || m_totalPages <= 0)
-		return 0;
-	if (m_pageRowTops.size() != static_cast<size_t>(m_totalPages) ||
-		m_pageRowHeights.size() != static_cast<size_t>(m_totalPages))
-	{
-		return m_totalScrollWidth;
-	}
-
-	const int visibleTop = max(0, m_scrollPosition);
-	const int visibleBottom = visibleTop + max(1, viewHeight);
-	auto first = std::lower_bound(m_pageRowTops.begin(), m_pageRowTops.end(), visibleTop);
-	int firstIndex = static_cast<int>(first - m_pageRowTops.begin());
-	if (firstIndex >= m_totalPages)
-		firstIndex = m_totalPages - 1;
-	if (firstIndex > 0)
-		--firstIndex;
-	while (firstIndex > 0 && m_pageRowTops[firstIndex - 1] == m_pageRowTops[firstIndex])
-		--firstIndex;
-
-	int visibleWidth = 0;
-	bool boundsMissing = false;
-	int idx = max(0, firstIndex);
-	while (idx < m_totalPages && m_pageRowTops[idx] <= visibleBottom)
-	{
-		int leftP = idx;
-		int rightP = -1;
-		GetLayoutRowPages(idx, leftP, rightP);
-		if (m_pageRowTops[leftP] + m_pageRowHeights[leftP] >= visibleTop)
-		{
-			const int rowW = GetLayoutRowPixelWidth(leftP);
-			if (rowW <= 0)
-			{
-				boundsMissing = true;
-				break;
-			}
-			visibleWidth = max(visibleWidth, rowW);
-		}
-		idx = (rightP >= 0) ? (rightP + 1) : (leftP + 1);
-	}
-
-	if (boundsMissing)
-		return m_totalScrollWidth;
-	if (visibleWidth <= 0 && m_currentPage >= 0 && m_currentPage < m_totalPages)
-	{
-		const int curRowW = GetLayoutRowPixelWidth(m_currentPage);
-		if (curRowW > 0)
-			visibleWidth = curRowW;
-	}
-	return visibleWidth;
-}
-
-void CXiaoGongPDFDlg::ScrollToVerticalPosition(int position)
-{
-	if (!m_doc)
-		return;
-	CRect viewRect;
-	m_pdfView.GetClientRect(&viewRect);
-	position = max(0, min(position, max(0, m_totalScrollHeight - viewRect.Height())));
-	if (position == m_scrollPosition)
-		return;
-	ClearActiveCaptureRect();
-	m_scrollPosition = position;
-	UpdateScrollBar();
-	RenderVisiblePages();
-}
-
-void CXiaoGongPDFDlg::ScrollToHorizontalPosition(int position)
-{
-	if (!m_doc)
-		return;
-	CRect viewRect;
-	m_pdfView.GetClientRect(&viewRect);
-	const int horizContentWidth = GetVisibleHorizontalContentWidth(viewRect.Height());
-	position = max(0, min(position, max(0, horizContentWidth - viewRect.Width())));
-	if (position == m_scrollPositionH)
-		return;
-	ClearActiveCaptureRect();
-	m_scrollPositionH = position;
-	UpdateScrollBar();
-	RenderVisiblePages();
-}
-
-// 横向滚动条消息处理
 void CXiaoGongPDFDlg::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 {
-	if (!m_doc)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen())
 	{
 		CDialogEx::OnHScroll(nSBCode, nPos, pScrollBar);
 		return;
@@ -8594,8 +6862,9 @@ void CXiaoGongPDFDlg::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
 	const int pageSize = viewRect.Width();
+	const int lineStep = DpiScalePx(40);
 	const int horizContentWidth = GetVisibleHorizontalContentWidth(viewRect.Height());
-	int newPos = m_scrollPositionH;
+	int newPos = pDoc->GetHorizontalScrollPosition();
 
 	switch (nSBCode)
 	{
@@ -8606,10 +6875,10 @@ void CXiaoGongPDFDlg::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 		newPos = max(0, horizContentWidth - pageSize);
 		break;
 	case SB_LINELEFT:
-		newPos -= 40;
+		newPos -= lineStep;
 		break;
 	case SB_LINERIGHT:
-		newPos += 40;
+		newPos += lineStep;
 		break;
 	case SB_PAGELEFT:
 		newPos -= pageSize;
@@ -8620,17 +6889,14 @@ void CXiaoGongPDFDlg::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 	case SB_THUMBPOSITION:
 	case SB_THUMBTRACK:
 	default:
-		// m_pdfView 原生滚动条始终隐藏（改用 CPDFScrollBar），忽略驱动合成的 SB_THUMBTRACK 以防跳变
 		return;
 	}
 
 	ScrollToHorizontalPosition(newPos);
 }
 
-// 更新滚动条
 void CXiaoGongPDFDlg::UpdateScrollBar()
 {
-	// 全屏模式下隐藏所有滚动条并返回
 	if (m_isFullscreen)
 	{
 		m_pdfView.ShowScrollBar(SB_VERT, FALSE);
@@ -8644,18 +6910,29 @@ void CXiaoGongPDFDlg::UpdateScrollBar()
 		return;
 	}
 
-	// 自定义滚动条直接使用文档像素坐标，不受 Win32 16-bit 滚动上限限制
 	m_pdfView.ShowScrollBar(SB_VERT, FALSE);
 	m_pdfView.ShowScrollBar(SB_HORZ, FALSE);
 
+	CPDFDocument* pDoc = GetActiveDocument();
+	const bool hasDoc = (pDoc != nullptr && pDoc->IsOpen());
+	const int totalScrollH = m_layoutEngine.GetTotalScrollHeight();
+	const int sbSize = ScrollBarThickness();
+
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
-	m_scrollPosition = max(0, min(m_scrollPosition,
-		max(0, m_totalScrollHeight - viewRect.Height())));
+	int scrollPos = hasDoc ? pDoc->GetScrollPosition() : 0;
+	int scrollPosH = hasDoc ? pDoc->GetHorizontalScrollPosition() : 0;
+
+	scrollPos = max(0, min(scrollPos, max(0, totalScrollH - viewRect.Height())));
 	int horizontalContentWidth = GetVisibleHorizontalContentWidth(viewRect.Height());
-	m_scrollPositionH = max(0, min(m_scrollPositionH,
-		max(0, horizontalContentWidth - viewRect.Width())));
-	bool showHorizontalBar = m_doc && horizontalContentWidth > viewRect.Width();
+	scrollPosH = max(0, min(scrollPosH, max(0, horizontalContentWidth - viewRect.Width())));
+	if (hasDoc)
+	{
+		pDoc->SetScrollPosition(scrollPos);
+		pDoc->SetHorizontalScrollPosition(scrollPosH);
+	}
+
+	bool showHorizontalBar = hasDoc && horizontalContentWidth > viewRect.Width();
 	if (m_pdfHorizontalScrollBar.GetSafeHwnd() &&
 		(m_pdfHorizontalScrollBar.IsWindowVisible() != FALSE) != showHorizontalBar &&
 		m_statusBar.GetSafeHwnd())
@@ -8665,285 +6942,169 @@ void CXiaoGongPDFDlg::UpdateScrollBar()
 		m_statusBar.GetWindowRect(&statusRect);
 		ScreenToClient(&pdfRect);
 		ScreenToClient(&statusRect);
-		const int viewHeight = max(1, statusRect.top - pdfRect.top - (showHorizontalBar ? 16 : 0));
+		const int viewHeight = max(1, statusRect.top - pdfRect.top - (showHorizontalBar ? sbSize : 0));
 		m_pdfView.SetWindowPos(nullptr, 0, 0, pdfRect.Width(), viewHeight,
 			SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 		if (m_pdfVerticalScrollBar.GetSafeHwnd())
 		{
-			m_pdfVerticalScrollBar.SetWindowPos(nullptr, 0, 0, 16, viewHeight,
+			m_pdfVerticalScrollBar.SetWindowPos(nullptr, 0, 0, sbSize, viewHeight,
 				SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 		}
 		m_pdfView.GetClientRect(&viewRect);
-		m_scrollPosition = max(0, min(m_scrollPosition,
-			max(0, m_totalScrollHeight - viewRect.Height())));
+		scrollPos = max(0, min(scrollPos, max(0, totalScrollH - viewRect.Height())));
 		horizontalContentWidth = GetVisibleHorizontalContentWidth(viewRect.Height());
-		m_scrollPositionH = max(0, min(m_scrollPositionH,
-			max(0, horizontalContentWidth - viewRect.Width())));
-		showHorizontalBar = m_doc && horizontalContentWidth > viewRect.Width();
+		scrollPosH = max(0, min(scrollPosH, max(0, horizontalContentWidth - viewRect.Width())));
+		if (hasDoc)
+		{
+			pDoc->SetScrollPosition(scrollPos);
+			pDoc->SetHorizontalScrollPosition(scrollPosH);
+		}
+		showHorizontalBar = hasDoc && horizontalContentWidth > viewRect.Width();
 	}
+
 	if (m_pdfVerticalScrollBar.GetSafeHwnd())
 	{
-		m_pdfVerticalScrollBar.SetRange(m_totalScrollHeight, viewRect.Height(), m_scrollPosition);
-		m_pdfVerticalScrollBar.ShowWindow(m_doc && m_totalScrollHeight > viewRect.Height() ?
+		m_pdfVerticalScrollBar.SetRange(totalScrollH, viewRect.Height(), scrollPos);
+		m_pdfVerticalScrollBar.ShowWindow(hasDoc && totalScrollH > viewRect.Height() ?
 			SW_SHOW : SW_HIDE);
 	}
 	if (m_pdfHorizontalScrollBar.GetSafeHwnd())
 	{
-		m_pdfHorizontalScrollBar.SetRange(horizontalContentWidth, viewRect.Width(), m_scrollPositionH);
-		m_pdfHorizontalScrollBar.ShowWindow(showHorizontalBar ?
-			SW_SHOW : SW_HIDE);
+		m_pdfHorizontalScrollBar.SetRange(horizontalContentWidth, viewRect.Width(), scrollPosH);
+		m_pdfHorizontalScrollBar.ShowWindow(showHorizontalBar ? SW_SHOW : SW_HIDE);
 	}
 	if (m_pdfScrollCorner.GetSafeHwnd())
 		m_pdfScrollCorner.ShowWindow(showHorizontalBar ? SW_SHOW : SW_HIDE);
 }
 
-// 获取指定纵向文档位置的排版行主页面索引（二分查找单调 m_pageRowTops）
-int CXiaoGongPDFDlg::GetPageAtPosition(int yPos)
+int CXiaoGongPDFDlg::GetLayoutRowPixelWidth(int pageNumber) const
 {
-	if (m_totalPages <= 0 ||
-		(int)m_pageRowTops.size() < m_totalPages ||
-		(int)m_pageHeights.size() < m_totalPages)
-	{
-		return 0;
-	}
+	return m_layoutEngine.GetLayoutRowPixelWidth(GetActiveDocument(), pageNumber, m_dpi);
+}
 
-	auto it = std::upper_bound(m_pageRowTops.begin(),
-		m_pageRowTops.begin() + m_totalPages, yPos);
-	int idx = static_cast<int>(it - m_pageRowTops.begin()) - 1;
-	if (idx < 0)
-		idx = 0;
-	if (idx >= m_totalPages)
-		idx = m_totalPages - 1;
+int CXiaoGongPDFDlg::GetVisibleHorizontalContentWidth(int viewHeight) const
+{
+	return m_layoutEngine.GetVisibleHorizontalContentWidth(GetActiveDocument(), viewHeight, m_dpi);
+}
 
-	int leftPage = idx;
-	int rightPage = -1;
-	GetLayoutRowPages(idx, leftPage, rightPage);
-	return leftPage;
+void CXiaoGongPDFDlg::ScrollToVerticalPosition(int position)
+{
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen())
+		return;
+	CRect viewRect;
+	m_pdfView.GetClientRect(&viewRect);
+	position = max(0, min(position, max(0, m_layoutEngine.GetTotalScrollHeight() - viewRect.Height())));
+	if (position == pDoc->GetScrollPosition())
+		return;
+	ClearActiveCaptureRect();
+	pDoc->SetScrollPosition(position);
+	UpdateScrollBar();
+	RenderVisiblePages();
+}
+
+void CXiaoGongPDFDlg::ScrollToHorizontalPosition(int position)
+{
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen())
+		return;
+	CRect viewRect;
+	m_pdfView.GetClientRect(&viewRect);
+	const int horizContentWidth = GetVisibleHorizontalContentWidth(viewRect.Height());
+	position = max(0, min(position, max(0, horizContentWidth - viewRect.Width())));
+	if (position == pDoc->GetHorizontalScrollPosition())
+		return;
+	ClearActiveCaptureRect();
+	pDoc->SetHorizontalScrollPosition(position);
+	UpdateScrollBar();
+	RenderVisiblePages();
+}
+
+int CXiaoGongPDFDlg::GetPageAtPosition(int yPos) const
+{
+	return m_layoutEngine.GetPageAtPosition(GetActiveDocument(), yPos);
 }
 
 void CXiaoGongPDFDlg::GetLayoutRowPages(int pageNumber, int& outLeftPage, int& outRightPage) const
 {
-	outLeftPage = max(0, min(pageNumber, max(0, m_totalPages - 1)));
-	outRightPage = -1;
-	if (m_totalPages <= 0 || m_layoutMode == LAYOUT_SINGLE_CONTINUOUS)
-		return;
-
-	if (m_layoutMode == LAYOUT_TWO_PAGE_SPREAD)
-	{
-		outLeftPage = (outLeftPage / 2) * 2;
-		outRightPage = (outLeftPage + 1 < m_totalPages) ? (outLeftPage + 1) : -1;
-	}
+	m_layoutEngine.GetLayoutRowPages(GetActiveDocument(), pageNumber, outLeftPage, outRightPage);
 }
 
 bool CXiaoGongPDFDlg::IsSameLayoutRow(int pageA, int pageB) const
 {
-	if (pageA < 0 || pageB < 0 || pageA >= m_totalPages || pageB >= m_totalPages)
-		return false;
-	if (pageA == pageB)
-		return true;
-	int leftP = -1;
-	int rightP = -1;
-	GetLayoutRowPages(pageA, leftP, rightP);
-	return (pageB == leftP || pageB == rightP);
+	return m_layoutEngine.IsSameLayoutRow(GetActiveDocument(), pageA, pageB);
 }
 
 int CXiaoGongPDFDlg::GetPrevSpreadPage(int pageNumber) const
 {
-	if (m_totalPages <= 0)
-		return 0;
-	if (m_layoutMode == LAYOUT_SINGLE_CONTINUOUS || m_totalPages <= 1)
-		return max(0, pageNumber - 1);
-
-	int leftP = 0;
-	int rightP = -1;
-	GetLayoutRowPages(pageNumber, leftP, rightP);
-	if (leftP <= 0)
-		return 0;
-
-	int prevLeft = 0;
-	int prevRight = -1;
-	GetLayoutRowPages(leftP - 1, prevLeft, prevRight);
-	return prevLeft;
+	return m_layoutEngine.GetPrevSpreadPage(GetActiveDocument(), pageNumber);
 }
 
 int CXiaoGongPDFDlg::GetNextSpreadPage(int pageNumber) const
 {
-	if (m_totalPages <= 0)
-		return 0;
-	if (m_layoutMode == LAYOUT_SINGLE_CONTINUOUS || m_totalPages <= 1)
-		return min(m_totalPages - 1, pageNumber + 1);
-
-	int leftP = 0;
-	int rightP = -1;
-	GetLayoutRowPages(pageNumber, leftP, rightP);
-	const int nextCandidate = (rightP >= 0) ? (rightP + 1) : (leftP + 1);
-	return (nextCandidate < m_totalPages) ? nextCandidate : pageNumber;
+	return m_layoutEngine.GetNextSpreadPage(GetActiveDocument(), pageNumber);
 }
 
 bool CXiaoGongPDFDlg::GetPageViewPlacement(int pageNumber, int viewWidth,
 	int& outOffsetX, int& outOffsetY, int* pOutWidth, int* pOutHeight)
 {
-	if (!m_doc || pageNumber < 0 || pageNumber >= m_totalPages ||
-		pageNumber >= static_cast<int>(m_pageYPositions.size()) || m_uniformScale <= 0.0f)
-	{
-		return false;
-	}
-
-	CPDFDocument* pDoc = GetActiveDocument();
-	auto getPixelSize = [&](int pIdx, int& outW, int& outH) -> bool
-	{
-		float wPt = 0.0f;
-		float hPt = 0.0f;
-		if (!pDoc || !pDoc->GetPageBounds(pIdx, wPt, hPt))
-		{
-			fz_rect base = {};
-			if (!TryGetPageBaseBounds(pIdx, base))
-				return false;
-			wPt = base.x1 - base.x0;
-			hPt = base.y1 - base.y0;
-			const int rot = GetPageRotation(pIdx);
-			if (rot == 90 || rot == 270)
-				std::swap(wPt, hPt);
-		}
-		outW = ClampRenderDimension(wPt * m_uniformScale);
-		outH = ClampRenderDimension(hPt * m_uniformScale);
-		return true;
-	};
-
-	int pageW = 0;
-	int pageH = 0;
-	if (!getPixelSize(pageNumber, pageW, pageH))
-		return false;
-
-	int leftP = pageNumber;
-	int rightP = -1;
-	GetLayoutRowPages(pageNumber, leftP, rightP);
-
-	int rowWidth = pageW;
-	int offsetInRow = 0;
-	if (rightP >= 0)
-	{
-		int wLeft = pageW;
-		int hLeft = pageH;
-		int wRight = pageW;
-		int hRight = pageH;
-		if (pageNumber == leftP)
-		{
-			if (!getPixelSize(rightP, wRight, hRight))
-				wRight = pageW;
-		}
-		else
-		{
-			if (!getPixelSize(leftP, wLeft, hLeft))
-				wLeft = pageW;
-		}
-		rowWidth = wLeft + SPREAD_GAP + wRight;
-		offsetInRow = (pageNumber == rightP) ? (wLeft + SPREAD_GAP) : 0;
-	}
-	else if (m_layoutMode == LAYOUT_TWO_PAGE_SPREAD)
-	{
-		// 双页并排下若末尾只剩单张页面，为其保留右侧空白槽位宽度，使该页始终排在左侧栏而非居中
-		rowWidth = pageW + SPREAD_GAP + pageW;
-		offsetInRow = 0;
-	}
-
-	const int rowStartX = (rowWidth < viewWidth ? (viewWidth - rowWidth) / 2 :
-		-min(m_scrollPositionH, rowWidth - viewWidth)) + m_panOffset.x;
-	outOffsetX = rowStartX + offsetInRow;
-	outOffsetY = m_pageYPositions[pageNumber] - m_scrollPosition + m_panOffset.y;
-	if (pOutWidth)
-		*pOutWidth = pageW;
-	if (pOutHeight)
-		*pOutHeight = pageH;
-	return true;
+	return m_layoutEngine.GetPageViewPlacement(
+		GetActiveDocument(), pageNumber, viewWidth, m_panOffset, m_dpi,
+		outOffsetX, outOffsetY, pOutWidth, pOutHeight, &m_renderLock);
 }
 
 int CXiaoGongPDFDlg::GetPageAtViewPoint(CPoint viewPt, bool allowNearestFallback)
 {
-	if (!m_doc || m_totalPages <= 0 || !m_pdfView.GetSafeHwnd() ||
-		static_cast<int>(m_pageRowTops.size()) < m_totalPages)
-	{
+	if (!m_pdfView.GetSafeHwnd())
 		return -1;
-	}
-
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
-	const int viewWidth = viewRect.Width();
-
-	const int docY = viewPt.y + m_scrollPosition - m_panOffset.y;
-	const int basePage = GetPageAtPosition(docY);
-	int leftP = basePage;
-	int rightP = -1;
-	GetLayoutRowPages(basePage, leftP, rightP);
-
-	int lx = 0, ly = 0, lw = 0, lh = 0;
-	const bool okLeft = GetPageViewPlacement(leftP, viewWidth, lx, ly, &lw, &lh);
-	if (okLeft && CRect(lx, ly, lx + lw, ly + lh).PtInRect(viewPt))
-		return leftP;
-
-	int rx = 0, ry = 0, rw = 0, rh = 0;
-	const bool okRight = (rightP >= 0) && GetPageViewPlacement(rightP, viewWidth, rx, ry, &rw, &rh);
-	if (okRight && CRect(rx, ry, rx + rw, ry + rh).PtInRect(viewPt))
-		return rightP;
-
-	if (!allowNearestFallback)
-		return -1;
-
-	if (okLeft && okRight)
-	{
-		const int midX = (lx + lw + rx) / 2;
-		return (viewPt.x >= midX) ? rightP : leftP;
-	}
-	return leftP;
+	return m_layoutEngine.GetPageAtViewPoint(
+		GetActiveDocument(), viewPt, viewRect.Width(), m_panOffset, m_dpi,
+		allowNearestFallback, &m_renderLock);
 }
 
 void CXiaoGongPDFDlg::ApplyPageLayoutMode(PageLayoutMode mode)
 {
-	if (m_layoutMode == mode)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetLayoutMode() == mode)
 		return;
 
 	ClearSelection();
 	ClearActiveCaptureRect();
 
-	const int anchorPage = max(0, min(m_currentPage, max(0, m_totalPages - 1)));
-	m_layoutMode = mode;
+	const int totalPages = pDoc->GetTotalPages();
+	const int anchorPage = max(0, min(pDoc->GetCurrentPage(), max(0, totalPages - 1)));
+	pDoc->SetLayoutMode(mode);
 	UpdatePageLayoutButton();
 
-	CPDFDocument* pDoc = GetActiveDocument();
-	if (pDoc)
-		pDoc->SetLayoutMode(mode);
-
-	if (m_doc && m_totalPages > 0)
+	if (totalPages > 0)
 	{
-		if (m_zoomMode == ZOOM_CUSTOM)
-			m_customZoom = 1.0f;
+		if (pDoc->GetZoomMode() == ZOOM_CUSTOM)
+			pDoc->SetZoom(1.0f, ZOOM_CUSTOM);
 		CalculatePagePositions(true);
 
 		CRect viewRect;
 		m_pdfView.GetClientRect(&viewRect);
-		const int maxScroll = max(0, m_totalScrollHeight - viewRect.Height());
-		if (anchorPage < static_cast<int>(m_pageRowTops.size()))
-			m_scrollPosition = max(0, min(m_pageRowTops[anchorPage], maxScroll));
-		m_scrollPositionH = 0;
-		m_currentPage = anchorPage;
+		const int maxScroll = max(0, m_layoutEngine.GetTotalScrollHeight() - viewRect.Height());
+		const auto& rowTops = m_layoutEngine.GetPageRowTops();
+		if (anchorPage < static_cast<int>(rowTops.size()))
+			pDoc->SetScrollPosition(max(0, min(rowTops[anchorPage], maxScroll)));
+		pDoc->SetHorizontalScrollPosition(0);
+		pDoc->SetCurrentPage(anchorPage);
 
 		UpdateScrollBar();
 		RenderVisiblePages();
 		UpdatePageControls();
-		if (pDoc)
-		{
-			SaveDialogStateToDocument(pDoc);
-			SaveReadingPosition(pDoc);
-		}
+		SaveReadingPosition(pDoc);
 		UpdateStatusBar();
 	}
 }
 
 // ============================================================================
-// 搜索功能实现
+// 全文搜索线程调度与结果导航实现（状态单一存储于 CPDFDocument）
 // ============================================================================
 
-// 后台搜索线程管理
 void CXiaoGongPDFDlg::StopSearch()
 {
 	if (m_pSearchParams)
@@ -8987,50 +7148,68 @@ void CXiaoGongPDFDlg::RefreshSearchResultsList()
 {
 	if (!m_searchResultsList.GetSafeHwnd())
 		return;
+
+	const CPDFDocument* pDoc = GetActiveDocument();
+	static const std::vector<SearchMatch> kEmptyMatches;
+	const std::vector<SearchMatch>& matches =
+		(pDoc && pDoc->IsOpen()) ? pDoc->GetSearchMatches() : kEmptyMatches;
+	const int curMatchIdx = (pDoc && pDoc->IsOpen()) ? pDoc->GetCurrentMatchIndex() : -1;
+
 	CString title;
 	if (m_isSearching)
 		title = _T("正在搜索");
 	else
-		title.Format(_T("搜索结果 (%d)"), static_cast<int>(m_searchMatches.size()));
+		title.Format(_T("搜索结果 (%d)"), static_cast<int>(matches.size()));
 	m_searchResultsHeader.SetWindowText(title);
+
 	m_updatingSearchResultsList = true;
 	m_searchResultsList.SetRedraw(FALSE);
 	m_searchResultsList.DeleteAllItems();
-	for (size_t i = 0; i < m_searchMatches.size(); ++i)
+	for (size_t i = 0; i < matches.size(); ++i)
 	{
 		CString page;
-		page.Format(_T("%d"), m_searchMatches[i].pageNumber + 1);
+		page.Format(_T("%d"), matches[i].pageNumber + 1);
 		const int row = m_searchResultsList.InsertItem(static_cast<int>(i), page);
 		if (row >= 0)
+		{
 			m_searchResultsList.SetItemText(row, 1,
-				m_searchMatches[i].context.IsEmpty() ? _T("匹配内容") :
-				m_searchMatches[i].context.GetString());
+				matches[i].context.IsEmpty() ? _T("匹配内容") :
+				matches[i].context.GetString());
+		}
 	}
-	if (m_currentMatchIndex >= 0 && m_currentMatchIndex < m_searchResultsList.GetItemCount())
+	if (curMatchIdx >= 0 && curMatchIdx < m_searchResultsList.GetItemCount())
 	{
-		m_searchResultsList.SetItemState(m_currentMatchIndex,
+		m_searchResultsList.SetItemState(curMatchIdx,
 			LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-		m_searchResultsList.EnsureVisible(m_currentMatchIndex, FALSE);
+		m_searchResultsList.EnsureVisible(curMatchIdx, FALSE);
 	}
 	m_searchResultsList.SetRedraw(TRUE);
 	m_searchResultsList.Invalidate(FALSE);
 	m_updatingSearchResultsList = false;
+
 	CString count;
-	count.Format(_T("%d/%d"), m_currentMatchIndex >= 0 ? m_currentMatchIndex + 1 : 0,
-		static_cast<int>(m_searchMatches.size()));
+	count.Format(_T("%d/%d"), curMatchIdx >= 0 ? curMatchIdx + 1 : 0,
+		static_cast<int>(matches.size()));
 	m_searchMatchCount.SetWindowText(count);
-	const BOOL canNavigate = !m_isSearching && !m_searchMatches.empty();
+
+	const BOOL canNavigate = !m_isSearching && !matches.empty();
 	m_btnPrevMatch.EnableWindow(canNavigate);
 	m_btnNextMatch.EnableWindow(canNavigate);
 }
 
 void CXiaoGongPDFDlg::NavigateToSearchMatch(int index)
 {
-	if (m_isSearching || !m_doc || index < 0 || index >= static_cast<int>(m_searchMatches.size()))
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (m_isSearching || !pDoc || !pDoc->IsOpen())
 		return;
-	m_currentMatchIndex = index;
+
+	const auto& matches = pDoc->GetSearchMatches();
+	if (index < 0 || index >= static_cast<int>(matches.size()))
+		return;
+
+	pDoc->SetCurrentMatchIndex(index);
 	CString count;
-	count.Format(_T("%d/%d"), index + 1, static_cast<int>(m_searchMatches.size()));
+	count.Format(_T("%d/%d"), index + 1, static_cast<int>(matches.size()));
 	m_searchMatchCount.SetWindowText(count);
 	if (m_searchResultsList.GetSafeHwnd() && index < m_searchResultsList.GetItemCount())
 	{
@@ -9041,19 +7220,22 @@ void CXiaoGongPDFDlg::NavigateToSearchMatch(int index)
 		m_searchResultsList.EnsureVisible(index, FALSE);
 		m_updatingSearchResultsList = false;
 	}
-	const int targetPage = m_searchMatches[index].pageNumber;
+
+	const int targetPage = matches[index].pageNumber;
 	ReadingHistoryEntry beforeMatchEntry;
 	const bool hadBeforeMatch = CaptureCurrentReadingHistoryEntry(beforeMatchEntry);
-	const int prevScrollY = m_scrollPosition;
-	const int prevScrollX = m_scrollPositionH;
-	m_currentPage = targetPage;
+	const int prevScrollY = pDoc->GetScrollPosition();
+	const int prevScrollX = pDoc->GetHorizontalScrollPosition();
+	pDoc->SetCurrentPage(targetPage);
 	UpdatePageControls();
-	ScrollToMatchVisible(targetPage, m_searchMatches[index].quad);
-	// 若匹配项已在可视区域内未触发滚动，仍需重绘一次以移动当前橙色高亮框
-	if (m_scrollPosition == prevScrollY && m_scrollPositionH == prevScrollX)
+	ScrollToMatchVisible(targetPage, matches[index].quad);
+	if (pDoc->GetScrollPosition() == prevScrollY &&
+		pDoc->GetHorizontalScrollPosition() == prevScrollX)
+	{
 		RenderVisiblePages();
+	}
 	if (hadBeforeMatch)
-		CommitNavigationHistoryIfMoved(beforeMatchEntry, 96);
+		CommitNavigationHistoryIfMoved(beforeMatchEntry, DpiScalePx(96));
 }
 
 void CXiaoGongPDFDlg::OnSearchResultSelected(NMHDR* pNMHDR, LRESULT* pResult)
@@ -9061,14 +7243,16 @@ void CXiaoGongPDFDlg::OnSearchResultSelected(NMHDR* pNMHDR, LRESULT* pResult)
 	NMLISTVIEW* pChange = reinterpret_cast<NMLISTVIEW*>(pNMHDR);
 	if (!m_updatingSearchResultsList && pChange->iItem >= 0 &&
 		(pChange->uNewState & LVIS_SELECTED) && !(pChange->uOldState & LVIS_SELECTED))
+	{
 		NavigateToSearchMatch(pChange->iItem);
+	}
 	*pResult = 0;
 }
 
 void CXiaoGongPDFDlg::OnCloseSearchResults()
 {
 	m_searchResultsVisible = false;
-	if (m_outlineVisible && m_doc && m_sidebarSyncedDoc != GetActiveDocument())
+	if (m_outlineVisible && HasActiveOpenDocument() && m_sidebarSyncedDoc != GetActiveDocument())
 		SyncSidebarForActiveDocument();
 	CRect rect;
 	GetClientRect(&rect);
@@ -9077,8 +7261,6 @@ void CXiaoGongPDFDlg::OnCloseSearchResults()
 
 void CXiaoGongPDFDlg::OnCloseSearchPopup()
 {
-	// 关闭搜索框视为退出搜索：先停掉进行中的搜索，再清除匹配项，
-	// 否则关闭后页面上的文字仍保持标黄，且后台结果返回时还会重新高亮。
 	StopSearch();
 	ClearSearchResults();
 
@@ -9101,10 +7283,9 @@ LRESULT CXiaoGongPDFDlg::OnSearchProgress(WPARAM wParam, LPARAM lParam)
 	return 0;
 }
 
-// 搜索完成消息处理
 LRESULT CXiaoGongPDFDlg::OnSearchComplete(WPARAM wParam, LPARAM lParam)
 {
-	PDFSearchParams* pParams = (PDFSearchParams*)lParam;
+	PDFSearchParams* pParams = reinterpret_cast<PDFSearchParams*>(lParam);
 	auto retired = std::find(m_retiredSearches.begin(), m_retiredSearches.end(), pParams);
 	if (retired != m_retiredSearches.end())
 	{
@@ -9119,9 +7300,9 @@ LRESULT CXiaoGongPDFDlg::OnSearchComplete(WPARAM wParam, LPARAM lParam)
 
 	m_isSearching = false;
 
-	// 如果搜索已被取消、窗口待关闭或用户关闭/切换了文档，忽略结果
-	if (pParams->cancelled.load() || m_closePending || pParams->pDoc != GetActiveDocument() ||
-		!m_doc || m_totalPages <= 0)
+	CPDFDocument* pActiveDoc = GetActiveDocument();
+	if (pParams->cancelled.load() || m_closePending || pParams->pDoc != pActiveDoc ||
+		!pActiveDoc || !pActiveDoc->IsOpen() || pActiveDoc->GetTotalPages() <= 0)
 	{
 		m_pSearchParams = nullptr;
 		ReleaseSearchThread(pParams);
@@ -9130,19 +7311,19 @@ LRESULT CXiaoGongPDFDlg::OnSearchComplete(WPARAM wParam, LPARAM lParam)
 		return 0;
 	}
 
-	// 将搜索结果转移到主对话框
 	if (!pParams->failed)
-		m_searchMatches = std::move(pParams->results);
+		pActiveDoc->SetSearchMatches(std::move(pParams->results));
 	else
-		m_searchMatches.clear();
-	if (m_searchMatches.empty() && m_searchResultsVisible)
+		pActiveDoc->SetSearchMatches(std::vector<SearchMatch>());
+
+	const auto& matches = pActiveDoc->GetSearchMatches();
+	if (matches.empty() && m_searchResultsVisible)
 	{
 		m_searchResultsVisible = false;
 		RefreshDocumentLayout();
 	}
 
-	RebuildSearchMatchPageIndex();
-	m_currentMatchIndex = m_searchMatches.empty() ? -1 : 0;
+	pActiveDoc->SetCurrentMatchIndex(matches.empty() ? -1 : 0);
 	RefreshSearchResultsList();
 
 	if (pParams->failed)
@@ -9150,140 +7331,60 @@ LRESULT CXiaoGongPDFDlg::OnSearchComplete(WPARAM wParam, LPARAM lParam)
 		MessageBox(_T("无法读取文档文本，请检查文件是否仍可访问。"),
 			_T("搜索失败"), MB_OK | MB_ICONERROR);
 	}
-	else if (!m_searchMatches.empty())
+	else if (!matches.empty())
 	{
 		NavigateToSearchMatch(0);
 	}
 
-	// 清理
 	m_pSearchParams = nullptr;
 	ReleaseSearchThread(pParams);
 	delete pParams;
 
-	// 刷新当前视图以移除搜索高亮（如果有的话，新结果已应用）
 	RefreshCurrentView();
 	FinishPendingClose();
-
 	return 0;
 }
 
-// 清除搜索结果
 void CXiaoGongPDFDlg::ClearSearchResults(bool keepPanel)
 {
-	const bool hadMatches = !m_searchMatches.empty();
+	CPDFDocument* pDoc = GetActiveDocument();
+	const bool hadMatches = (pDoc && !pDoc->GetSearchMatches().empty());
 	const bool hadPanel = m_searchResultsVisible;
-	m_searchMatches.clear();
-	m_searchMatchesByPage.clear();
-	m_currentMatchIndex = -1;
-	m_searchKeyword.Empty();
+	if (pDoc)
+		pDoc->ClearSearchState();
+
 	if (!keepPanel)
 	{
 		m_searchResultsVisible = false;
-		if (hadPanel && m_outlineVisible && m_doc && m_sidebarSyncedDoc != GetActiveDocument())
+		if (hadPanel && m_outlineVisible && pDoc && pDoc->IsOpen() && m_sidebarSyncedDoc != pDoc)
 			SyncSidebarForActiveDocument();
 	}
 	RefreshSearchResultsList();
 	if (!keepPanel && hadPanel && m_searchResultsList.GetSafeHwnd())
 		RefreshDocumentLayout();
 
-	if (hadMatches && m_doc && m_currentPage >= 0)
-	{
+	if (hadMatches && pDoc && pDoc->IsOpen() && pDoc->GetCurrentPage() >= 0)
 		RenderVisiblePages();
-	}
-}
-
-void CXiaoGongPDFDlg::RebuildSearchMatchPageIndex()
-{
-	m_searchMatchesByPage.clear();
-	if (m_totalPages <= 0)
-	{
-		return;
-	}
-
-	m_searchMatchesByPage.resize(m_totalPages);
-	for (size_t i = 0; i < m_searchMatches.size(); ++i)
-	{
-		int pageNumber = m_searchMatches[i].pageNumber;
-		if (pageNumber >= 0 && pageNumber < m_totalPages)
-		{
-			m_searchMatchesByPage[pageNumber].push_back((int)i);
-		}
-	}
 }
 
 bool CXiaoGongPDFDlg::TryGetPageBaseBounds(int pageNumber, fz_rect& outBounds) const
 {
-	CPDFDocument* pDoc = const_cast<CXiaoGongPDFDlg*>(this)->GetActiveDocument();
-	if (pDoc && pDoc->GetPageBaseBounds(pageNumber, outBounds))
-	{
-		return true;
-	}
-
-	if (!m_ctx || !m_doc || pageNumber < 0 || pageNumber >= m_totalPages)
-	{
-		return false;
-	}
-
-	fz_page* pPage = nullptr;
-	bool gotBounds = false;
-	fz_var(pPage);
-	fz_var(gotBounds);
-	CSingleLock lock(&const_cast<CXiaoGongPDFDlg*>(this)->m_renderLock, TRUE);
-	fz_try(m_ctx)
-	{
-		pPage = fz_load_page(m_ctx, m_doc, pageNumber);
-		if (pPage)
-		{
-			outBounds = fz_bound_page(m_ctx, pPage);
-			gotBounds = true;
-		}
-	}
-	fz_always(m_ctx)
-	{
-		if (pPage)
-			fz_drop_page(m_ctx, pPage);
-	}
-	fz_catch(m_ctx)
-	{
-		gotBounds = false;
-	}
-	return gotBounds;
+	return TryGetDocumentPageBaseBounds(
+		const_cast<CXiaoGongPDFDlg*>(this)->GetActiveDocument(),
+		pageNumber,
+		outBounds,
+		&const_cast<CXiaoGongPDFDlg*>(this)->m_renderLock);
 }
 
-CRect CXiaoGongPDFDlg::TransformQuadToBitmapRect(const fz_quad& quad, const fz_rect& bounds,
-	int rotation, float scale) const
-{
-	const QuadPointF points[] = {
-		TransformPdfPointToBitmap(quad.ul.x, quad.ul.y, bounds, rotation, scale),
-		TransformPdfPointToBitmap(quad.ur.x, quad.ur.y, bounds, rotation, scale),
-		TransformPdfPointToBitmap(quad.ll.x, quad.ll.y, bounds, rotation, scale),
-		TransformPdfPointToBitmap(quad.lr.x, quad.lr.y, bounds, rotation, scale)
-	};
-
-	float minX = points[0].x;
-	float maxX = points[0].x;
-	float minY = points[0].y;
-	float maxY = points[0].y;
-	for (int i = 1; i < _countof(points); ++i)
-	{
-		minX = min(minX, points[i].x);
-		maxX = max(maxX, points[i].x);
-		minY = min(minY, points[i].y);
-		maxY = max(maxY, points[i].y);
-	}
-
-	return CRect((int)std::floor(minX), (int)std::floor(minY),
-		(int)std::ceil(maxX), (int)std::ceil(maxY));
-}
-
-// 搜索PDF文档
 void CXiaoGongPDFDlg::SearchPDF(const CString& keyword, bool caseSensitive)
 {
 	if (m_closePending)
 		return;
+
 	CString query(keyword);
 	query.Trim();
-	if (!m_doc || m_totalPages <= 0)
+	CPDFDocument* pActiveDoc = GetActiveDocument();
+	if (!pActiveDoc || !pActiveDoc->IsOpen() || pActiveDoc->GetTotalPages() <= 0)
 	{
 		SetStatusBarMessage(_T("请先打开 PDF 文档"));
 		return;
@@ -9295,33 +7396,22 @@ void CXiaoGongPDFDlg::SearchPDF(const CString& keyword, bool caseSensitive)
 	}
 
 	StopSearch();
-
-	// 清除之前的搜索结果和旧高亮
 	ClearSearchResults(true);
 
-	// 保存搜索参数
-	m_searchKeyword = query;
+	pActiveDoc->SetSearchKeyword(query);
 	m_searchCaseSensitive = caseSensitive;
 
-	// 将CString转换为UTF-8
-	int utf8Len = WideCharToMultiByte(CP_UTF8, 0, query, -1, NULL, 0, NULL, NULL);
+	const int utf8Len = WideCharToMultiByte(CP_UTF8, 0, query, -1, NULL, 0, NULL, NULL);
 	if (utf8Len <= 0)
 		return;
-	std::vector<char> utf8Keyword(utf8Len);
+	std::vector<char> utf8Keyword(static_cast<size_t>(utf8Len));
 	WideCharToMultiByte(CP_UTF8, 0, query, -1, utf8Keyword.data(), utf8Len, NULL, NULL);
 
-	// 启动后台搜索线程
-	CPDFDocument* pActiveDoc = GetActiveDocument();
-	if (!pActiveDoc)
-	{
-		MessageBox(_T("无法获取当前文档"), _T("错误"), MB_OK | MB_ICONERROR);
-		return;
-	}
 	CStringW filePath(pActiveDoc->GetFilePath());
-	int pathLen = WideCharToMultiByte(CP_UTF8, 0, filePath, -1, NULL, 0, NULL, NULL);
+	const int pathLen = WideCharToMultiByte(CP_UTF8, 0, filePath, -1, NULL, 0, NULL, NULL);
 	if (pathLen <= 0)
 		return;
-	std::vector<char> utf8Path(pathLen);
+	std::vector<char> utf8Path(static_cast<size_t>(pathLen));
 	WideCharToMultiByte(CP_UTF8, 0, filePath, -1, utf8Path.data(), pathLen, NULL, NULL);
 
 	PDFSearchParams* pParams = new PDFSearchParams();
@@ -9354,34 +7444,37 @@ void CXiaoGongPDFDlg::SearchPDF(const CString& keyword, bool caseSensitive)
 		MessageBox(_T("无法启动搜索线程"), _T("错误"), MB_OK | MB_ICONERROR);
 	}
 }
-// 跳转到下一个匹配项
+
 void CXiaoGongPDFDlg::GoToNextMatch()
 {
-	if (m_isSearching) return;  // 搜索进行中
-	if (m_searchMatches.empty())
+	if (m_isSearching)
+		return;
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetSearchMatches().empty())
 	{
 		ShowSearchTools();
 		return;
 	}
 
-	NavigateToSearchMatch((m_currentMatchIndex + 1) % static_cast<int>(m_searchMatches.size()));
+	const int count = static_cast<int>(pDoc->GetSearchMatches().size());
+	NavigateToSearchMatch((pDoc->GetCurrentMatchIndex() + 1) % count);
 }
 
-// 跳转到上一个匹配项
 void CXiaoGongPDFDlg::GoToPrevMatch()
 {
-	if (m_isSearching) return;  // 搜索进行中
-	if (m_searchMatches.empty())
+	if (m_isSearching)
+		return;
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetSearchMatches().empty())
 	{
 		ShowSearchTools();
 		return;
 	}
 
-	NavigateToSearchMatch((m_currentMatchIndex - 1 + static_cast<int>(m_searchMatches.size())) %
-		static_cast<int>(m_searchMatches.size()));
+	const int count = static_cast<int>(pDoc->GetSearchMatches().size());
+	NavigateToSearchMatch((pDoc->GetCurrentMatchIndex() - 1 + count) % count);
 }
 
-// Reveal search controls only when search is requested.
 void CXiaoGongPDFDlg::ShowSearchTools()
 {
 	if (m_isFullscreen)
@@ -9408,7 +7501,6 @@ void CXiaoGongPDFDlg::ShowSearchTools()
 	m_btnCloseSearchPopup.RedrawWindow(nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
 }
 
-// 查找按钮点击事件
 void CXiaoGongPDFDlg::OnBtnFind()
 {
 	if (!m_searchToolsVisible)
@@ -9416,7 +7508,8 @@ void CXiaoGongPDFDlg::OnBtnFind()
 		ShowSearchTools();
 		return;
 	}
-	if (m_isSearching) return;  // 搜索进行中，忽略重复点击
+	if (m_isSearching)
+		return;
 
 	CString keyword;
 	m_editSearch.GetWindowText(keyword);
@@ -9426,7 +7519,10 @@ void CXiaoGongPDFDlg::OnBtnFind()
 		m_editSearch.SetFocus();
 		return;
 	}
-	if (!m_isSearching && keyword == m_searchKeyword && !m_searchMatches.empty())
+
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!m_isSearching && pDoc && keyword == pDoc->GetSearchKeyword() &&
+		!pDoc->GetSearchMatches().empty())
 	{
 		GoToNextMatch();
 		return;
@@ -9435,237 +7531,48 @@ void CXiaoGongPDFDlg::OnBtnFind()
 	SearchPDF(keyword, m_searchCaseSensitive);
 }
 
-// 下一个匹配按钮点击事件
 void CXiaoGongPDFDlg::OnBtnNextMatch()
 {
 	GoToNextMatch();
 }
 
-// 上一个匹配按钮点击事件
 void CXiaoGongPDFDlg::OnBtnPrevMatch()
 {
 	GoToPrevMatch();
 }
 
 // ============================================================================
-// 文本选择相关实现
+// 文本选择、超链接命中委托、区域截图与导出图片实现
 // ============================================================================
 
-// 将屏幕（PDF视图客户区）坐标转换为PDF用户空间坐标
 bool CXiaoGongPDFDlg::ScreenPointToPdfCoords(CPoint viewPt, int pageNumber,
 	float& pdfX, float& pdfY)
 {
-	fz_rect bounds;
-	float scale;
-	int offsetX, offsetY;
-	if (!GetSelectionPageTransform(pageNumber, bounds, scale, offsetX, offsetY))
+	if (!m_pdfView.GetSafeHwnd())
 		return false;
-
-	const float pageWidth = bounds.x1 - bounds.x0;
-	const float pageHeight = bounds.y1 - bounds.y0;
-	const int rotation = GetPageRotation(pageNumber);
-	const float effectiveWidth = (rotation == 90 || rotation == 270) ? pageHeight : pageWidth;
-	const float effectiveHeight = (rotation == 90 || rotation == 270) ? pageWidth : pageHeight;
-	const float localX = max(0.0f, min(effectiveWidth, (viewPt.x - offsetX) / scale));
-	const float localY = max(0.0f, min(effectiveHeight, (viewPt.y - offsetY) / scale));
-
-	switch ((rotation % 360 + 360) % 360)
-	{
-	case 90:
-		pdfX = bounds.x0 + localY;
-		pdfY = bounds.y0 + pageHeight - localX;
-		break;
-	case 180:
-		pdfX = bounds.x0 + pageWidth - localX;
-		pdfY = bounds.y0 + pageHeight - localY;
-		break;
-	case 270:
-		pdfX = bounds.x0 + pageWidth - localY;
-		pdfY = bounds.y0 + localX;
-		break;
-	default:
-		pdfX = bounds.x0 + localX;
-		pdfY = bounds.y0 + localY;
-		break;
-	}
-	return true;
+	CRect viewRect;
+	m_pdfView.GetClientRect(&viewRect);
+	return m_layoutEngine.ScreenPointToPdfCoords(
+		GetActiveDocument(), viewPt, pageNumber, viewRect.Width(),
+		m_panOffset, m_dpi, pdfX, pdfY, &m_renderLock);
 }
 
 void CXiaoGongPDFDlg::InvalidateLinkCache()
 {
-	m_cachedLinksPage = -1;
-	m_cachedLinksDoc = nullptr;
-	m_cachedPageLinks.clear();
+	m_linkHitTester.Invalidate();
 	ClearHoverLinkFeedback();
-}
-
-void CXiaoGongPDFDlg::EnsurePageLinksCached(int pageNumber)
-{
-	if (!m_ctx || !m_doc || pageNumber < 0 || pageNumber >= m_totalPages)
-	{
-		m_cachedLinksPage = -1;
-		m_cachedLinksDoc = nullptr;
-		m_cachedPageLinks.clear();
-		return;
-	}
-	if (m_cachedLinksDoc == m_doc && m_cachedLinksPage == pageNumber)
-		return;
-
-	m_cachedLinksDoc = m_doc;
-	m_cachedLinksPage = pageNumber;
-	m_cachedPageLinks.clear();
-
-	struct RawLinkEntry
-	{
-		fz_rect rect;
-		bool isExternal;
-		int destPage;
-		float destX;
-		float destY;
-		std::string utf8Uri;
-	};
-	std::vector<RawLinkEntry> rawLinks;
-
-	{
-		fz_page* pPage = nullptr;
-		fz_link* pLinks = nullptr;
-		fz_var(pPage);
-		fz_var(pLinks);
-		CSingleLock lock(&m_renderLock, TRUE);
-		fz_try(m_ctx)
-		{
-			pPage = fz_load_page(m_ctx, m_doc, pageNumber);
-			pLinks = fz_load_links(m_ctx, pPage);
-			for (fz_link* pLink = pLinks; pLink; pLink = pLink->next)
-			{
-				if (!pLink->uri || !*pLink->uri)
-					continue;
-
-				RawLinkEntry entry = {};
-				entry.rect = pLink->rect;
-				entry.destPage = -1;
-				entry.destX = -1.0f;
-				entry.destY = -1.0f;
-				entry.isExternal = fz_is_external_link(m_ctx, pLink->uri) != 0;
-
-				if (entry.isExternal)
-				{
-					entry.utf8Uri.assign(pLink->uri);
-					rawLinks.push_back(std::move(entry));
-				}
-				else
-				{
-					int resolvedPage = -1;
-					float resolvedX = -1.0f;
-					float resolvedY = -1.0f;
-					fz_var(resolvedPage);
-					fz_var(resolvedX);
-					fz_var(resolvedY);
-					fz_try(m_ctx)
-					{
-						const fz_link_dest dest = fz_resolve_link_dest(m_ctx, m_doc, pLink->uri);
-						if (dest.loc.chapter >= 0 && dest.loc.page >= 0)
-						{
-							const int pg = fz_page_number_from_location(m_ctx, m_doc, dest.loc);
-							if (pg >= 0 && pg < m_totalPages)
-							{
-								resolvedPage = pg;
-								if (dest.type == FZ_LINK_DEST_XYZ)
-									resolvedX = dest.x;
-								if (dest.type == FZ_LINK_DEST_XYZ ||
-									dest.type == FZ_LINK_DEST_FIT_H ||
-									dest.type == FZ_LINK_DEST_FIT_BH)
-								{
-									resolvedY = dest.y;
-								}
-							}
-						}
-					}
-					fz_catch(m_ctx)
-					{
-						resolvedPage = -1;
-					}
-					if (resolvedPage >= 0)
-					{
-						entry.destPage = resolvedPage;
-						entry.destX = resolvedX;
-						entry.destY = resolvedY;
-						rawLinks.push_back(std::move(entry));
-					}
-				}
-			}
-		}
-		fz_always(m_ctx)
-		{
-			if (pLinks)
-				fz_drop_link(m_ctx, pLinks);
-			if (pPage)
-				fz_drop_page(m_ctx, pPage);
-		}
-		fz_catch(m_ctx)
-		{
-			rawLinks.clear();
-		}
-	}
-
-	m_cachedPageLinks.reserve(rawLinks.size());
-	for (const RawLinkEntry& raw : rawLinks)
-	{
-		CachedPageLinkItem item;
-		item.rect = raw.rect;
-		if (raw.isExternal)
-		{
-			item.hit.kind = PdfLinkKind::External;
-			const int wideLen = ::MultiByteToWideChar(CP_UTF8, 0, raw.utf8Uri.c_str(), -1, nullptr, 0);
-			if (wideLen > 1)
-			{
-				CString wideUri;
-				LPWSTR pBuf = wideUri.GetBuffer(wideLen);
-				::MultiByteToWideChar(CP_UTF8, 0, raw.utf8Uri.c_str(), -1, pBuf, wideLen);
-				wideUri.ReleaseBuffer();
-				wideUri.Trim();
-				item.hit.externalUri = wideUri;
-			}
-			if (!item.hit.externalUri.IsEmpty())
-				m_cachedPageLinks.push_back(std::move(item));
-		}
-		else if (raw.destPage >= 0)
-		{
-			item.hit.kind = PdfLinkKind::Internal;
-			item.hit.targetPage = raw.destPage;
-			item.hit.targetX = raw.destX;
-			item.hit.targetY = raw.destY;
-			m_cachedPageLinks.push_back(std::move(item));
-		}
-	}
 }
 
 bool CXiaoGongPDFDlg::HitTestLink(CPoint viewPt, PdfLinkHit& outHit)
 {
 	outHit = PdfLinkHit{};
-	if (!m_ctx || !m_doc || !m_pdfView.GetSafeHwnd() || m_totalPages <= 0)
+	if (!m_pdfView.GetSafeHwnd())
 		return false;
-
-	const int sourcePage = GetPageAtViewPoint(viewPt, false);
-	if (sourcePage < 0 || sourcePage >= m_totalPages)
-		return false;
-
-	float pdfX = 0.0f;
-	float pdfY = 0.0f;
-	if (!ScreenPointToPdfCoords(viewPt, sourcePage, pdfX, pdfY))
-		return false;
-
-	EnsurePageLinksCached(sourcePage);
-	const fz_point pdfPoint = { pdfX, pdfY };
-	for (const CachedPageLinkItem& item : m_cachedPageLinks)
-	{
-		if (fz_is_point_inside_rect(pdfPoint, item.rect))
-		{
-			outHit = item.hit;
-			return outHit.kind != PdfLinkKind::None;
-		}
-	}
-	return false;
+	CRect viewRect;
+	m_pdfView.GetClientRect(&viewRect);
+	return m_linkHitTester.HitTest(
+		GetActiveDocument(), m_layoutEngine, viewPt, viewRect.Width(),
+		m_panOffset, m_dpi, m_renderLock, outHit);
 }
 
 void CXiaoGongPDFDlg::UpdateHoverLinkFeedback(CPoint viewPt)
@@ -9742,7 +7649,7 @@ void CXiaoGongPDFDlg::ClearHoverLinkFeedback()
 		return;
 	m_hasHoverLinkStatus = false;
 	m_lastHoverLinkPreview.Empty();
-	if (!m_isAreaCaptureMode && m_statusBar.GetSafeHwnd())
+	if (!m_areaCapture.IsActive() && m_statusBar.GetSafeHwnd())
 		SetStatusBarMessage(nullptr);
 }
 
@@ -9750,27 +7657,17 @@ void CXiaoGongPDFDlg::OnPdfViewMouseLeave()
 {
 	ClearHoverLinkFeedback();
 	bool needRedraw = false;
-	if (m_hoverCaptureAction != CAPTURE_ACT_NONE)
-	{
-		m_hoverCaptureAction = CAPTURE_ACT_NONE;
+	bool captureRedraw = false;
+	bool annotRedraw = false;
+
+	m_areaCapture.OnMouseLeave(captureRedraw);
+	m_inlineAnnotCtrl.OnMouseLeave(annotRedraw);
+	if (captureRedraw || annotRedraw)
 		needRedraw = true;
-	}
+
 	if (m_hoverSelectionAction != SEL_BAR_NONE)
 	{
 		m_hoverSelectionAction = SEL_BAR_NONE;
-		needRedraw = true;
-	}
-	if (m_inlineAnnot.hoverToolbarBtn != INLINE_ANNOT_BTN_NONE ||
-		m_inlineAnnot.hoverColorSwatch != -1 ||
-		m_inlineAnnot.hoverMoveHandle ||
-		m_inlineAnnot.hoverResizeHandle ||
-		m_inlineAnnot.hoverBorderMove)
-	{
-		m_inlineAnnot.hoverToolbarBtn = INLINE_ANNOT_BTN_NONE;
-		m_inlineAnnot.hoverColorSwatch = -1;
-		m_inlineAnnot.hoverMoveHandle = false;
-		m_inlineAnnot.hoverResizeHandle = false;
-		m_inlineAnnot.hoverBorderMove = false;
 		needRedraw = true;
 	}
 	if (needRedraw)
@@ -9784,7 +7681,6 @@ void CXiaoGongPDFDlg::OpenExternalLinkWithConfirm(const CString& externalUri)
 	if (safeUri.IsEmpty())
 		return;
 
-	// 过滤控制字符，防止命令行/协议注入
 	for (int i = 0; i < safeUri.GetLength(); ++i)
 	{
 		const WCHAR ch = safeUri[i];
@@ -9838,19 +7734,16 @@ void CXiaoGongPDFDlg::OpenExternalLinkWithConfirm(const CString& externalUri)
 	}
 }
 
-// ============================================================================
-// 框选区域高清截图与页面导出图片实现
-// ============================================================================
-
 void CXiaoGongPDFDlg::OnMenuRegionCapture()
 {
-	if (!m_doc || m_totalPages <= 0)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		SetStatusBarMessage(_T("请先打开 PDF 文档后再使用区域截图"));
 		return;
 	}
 
-	if (m_isAreaCaptureMode)
+	if (m_areaCapture.IsActive())
 		CancelAreaCaptureMode(true);
 	else
 		StartAreaCaptureMode();
@@ -9858,19 +7751,14 @@ void CXiaoGongPDFDlg::OnMenuRegionCapture()
 
 void CXiaoGongPDFDlg::StartAreaCaptureMode()
 {
-	if (!m_doc || m_totalPages <= 0)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 		return;
 
 	FinishInlineTextAnnot(false);
 	ClearSelection();
 	ClearHoverLinkFeedback();
-	m_isAreaCaptureMode = true;
-	m_isDraggingCaptureRect = false;
-	m_hasCaptureRect = false;
-	m_hoverCaptureAction = CAPTURE_ACT_NONE;
-	m_pressedCaptureAction = CAPTURE_ACT_NONE;
-	for (auto& r : m_captureActionRects)
-		r.SetRectEmpty();
+	m_areaCapture.Start();
 
 	UpdateSnapshotButtonColors();
 	SetStatusBarMessage(_T("区域截图模式：在页面上拖动鼠标框选区域（空格+左键可平移页面，右键或 Esc 取消）"));
@@ -9886,17 +7774,12 @@ void CXiaoGongPDFDlg::StartAreaCaptureMode()
 
 void CXiaoGongPDFDlg::CancelAreaCaptureMode(bool restoreStatusBar)
 {
-	const bool wasActive = m_isAreaCaptureMode || m_isDraggingCaptureRect || m_hasCaptureRect;
-	m_isAreaCaptureMode = false;
-	m_isDraggingCaptureRect = false;
-	m_hasCaptureRect = false;
-	m_hoverCaptureAction = CAPTURE_ACT_NONE;
-	m_pressedCaptureAction = CAPTURE_ACT_NONE;
-	for (auto& r : m_captureActionRects)
-		r.SetRectEmpty();
-
-	if (wasActive && ::GetCapture() == GetSafeHwnd() && !m_isDragging && !m_isSelecting && !m_isWindowDragging)
+	const bool wasActive = m_areaCapture.Cancel();
+	if (wasActive && ::GetCapture() == GetSafeHwnd() &&
+		!m_isDragging && !m_isSelecting && !m_isWindowDragging)
+	{
 		::ReleaseCapture();
+	}
 
 	UpdateSnapshotButtonColors();
 	if (restoreStatusBar && m_statusBar.GetSafeHwnd())
@@ -9915,596 +7798,113 @@ void CXiaoGongPDFDlg::CancelAreaCaptureMode(bool restoreStatusBar)
 
 void CXiaoGongPDFDlg::ClearActiveCaptureRect()
 {
-	if (!m_isDraggingCaptureRect && !m_hasCaptureRect)
+	if (!m_areaCapture.ClearActiveRect())
 		return;
-	m_isDraggingCaptureRect = false;
-	m_hasCaptureRect = false;
-	m_hoverCaptureAction = CAPTURE_ACT_NONE;
-	m_pressedCaptureAction = CAPTURE_ACT_NONE;
-	for (auto& r : m_captureActionRects)
-		r.SetRectEmpty();
-	if (m_isAreaCaptureMode)
+	if (m_areaCapture.IsActive())
 		SetStatusBarMessage(_T("区域截图模式：在页面上拖动鼠标框选区域（右键或 Esc 取消）"));
 	InvalidateSelection();
 }
 
-CRect CXiaoGongPDFDlg::GetNormalizedCaptureViewRect() const
-{
-	CRect r(
-		min(m_captureStartView.x, m_captureEndView.x),
-		min(m_captureStartView.y, m_captureEndView.y),
-		max(m_captureStartView.x, m_captureEndView.x),
-		max(m_captureStartView.y, m_captureEndView.y));
-	if (m_pdfView.GetSafeHwnd())
-	{
-		CRect clientRect;
-		m_pdfView.GetClientRect(&clientRect);
-		r.IntersectRect(&r, &clientRect);
-	}
-	return r;
-}
-
-bool CXiaoGongPDFDlg::ComputeCapturePixelSizePreview(const CRect& viewSelRect,
-	CSize& outPixelSize, int& outDpi) const
-{
-	outPixelSize = CSize(0, 0);
-	outDpi = 300;
-	if (!m_doc || m_totalPages <= 0 || viewSelRect.Width() < 2 || viewSelRect.Height() < 2)
-		return false;
-
-	auto* pSelf = const_cast<CXiaoGongPDFDlg*>(this);
-	CRect unionClipped(0, 0, 0, 0);
-	float sampleViewScale = m_uniformScale;
-	int hitCount = 0;
-
-	for (int p = 0; p < m_totalPages; ++p)
-	{
-		if (p < static_cast<int>(m_pageYPositions.size()) &&
-			p < static_cast<int>(m_pageHeights.size()))
-		{
-			const int pageTopView = m_pageYPositions[p] - m_scrollPosition + m_panOffset.y;
-			const int pageBottomView = pageTopView + m_pageHeights[p];
-			if (pageBottomView < viewSelRect.top || pageTopView > viewSelRect.bottom)
-				continue;
-		}
-
-		fz_rect bounds = {};
-		float viewScale = 0.0f;
-		int offsetX = 0;
-		int offsetY = 0;
-		if (!pSelf->GetSelectionPageTransform(p, bounds, viewScale, offsetX, offsetY))
-			continue;
-
-		const int rotation = pSelf->GetPageRotation(p);
-		const float origW = bounds.x1 - bounds.x0;
-		const float origH = bounds.y1 - bounds.y0;
-		const float effW = (rotation == 90 || rotation == 270) ? origH : origW;
-		const float effH = (rotation == 90 || rotation == 270) ? origW : origH;
-		CRect pageRect(offsetX, offsetY,
-			offsetX + ClampRenderDimension(effW * viewScale),
-			offsetY + ClampRenderDimension(effH * viewScale));
-
-		CRect inter;
-		if (inter.IntersectRect(&viewSelRect, &pageRect) && !inter.IsRectEmpty())
-		{
-			if (hitCount == 0)
-				unionClipped = inter;
-			else
-				unionClipped.UnionRect(&unionClipped, &inter);
-			sampleViewScale = viewScale;
-			++hitCount;
-		}
-	}
-
-	if (hitCount == 0 || unionClipped.Width() < 2 || unionClipped.Height() < 2 || sampleViewScale <= 0.0f)
-		return false;
-
-	constexpr float MIN_SCALE = 300.0f / 72.0f;
-	constexpr float MAX_SCALE = 600.0f / 72.0f;
-	constexpr double MAX_CAPTURE_PIXELS = 36.0 * 1024.0 * 1024.0;
-
-	float renderScale = min(MAX_SCALE, max(MIN_SCALE, sampleViewScale * 1.5f));
-	float ratio = renderScale / sampleViewScale;
-	const double estPixels = static_cast<double>(unionClipped.Width()) *
-		static_cast<double>(unionClipped.Height()) * ratio * ratio;
-	if (estPixels > MAX_CAPTURE_PIXELS)
-	{
-		ratio *= static_cast<float>(std::sqrt(MAX_CAPTURE_PIXELS / estPixels));
-		renderScale = sampleViewScale * ratio;
-	}
-
-	outPixelSize.cx = max(1, static_cast<int>(std::round(unionClipped.Width() * ratio)));
-	outPixelSize.cy = max(1, static_cast<int>(std::round(unionClipped.Height() * ratio)));
-	outDpi = max(72, static_cast<int>(renderScale * 72.0f + 0.5f));
-	return true;
-}
-
-int CXiaoGongPDFDlg::HitTestCaptureActionBar(CPoint viewPt) const
-{
-	if (!m_isAreaCaptureMode || !m_hasCaptureRect || m_isDraggingCaptureRect)
-		return CAPTURE_ACT_NONE;
-	for (int i = 0; i < 3; ++i)
-	{
-		if (!m_captureActionRects[i].IsRectEmpty() && m_captureActionRects[i].PtInRect(viewPt))
-			return i;
-	}
-	return CAPTURE_ACT_NONE;
-}
-
 void CXiaoGongPDFDlg::DrawAreaCaptureOverlay(CDC* pDC, const CRect& clientRect)
 {
-	if (!pDC || !IsAreaCaptureOverlayVisible() || clientRect.IsRectEmpty())
-		return;
-
-	CRect selRect = GetNormalizedCaptureViewRect();
-	if (selRect.IsRectEmpty())
-		return;
-
-	// 1. 绘制选区四周的半透明暗角遮罩，突出框选区域
-	CDC maskDC;
-	CBitmap maskBmp;
-	if (maskDC.CreateCompatibleDC(pDC) && maskBmp.CreateCompatibleBitmap(pDC, 1, 1))
-	{
-		CBitmap* pOldMask = maskDC.SelectObject(&maskBmp);
-		maskDC.FillSolidRect(0, 0, 1, 1, RGB(0, 0, 0));
-		BLENDFUNCTION bf = { AC_SRC_OVER, 0, 88, 0 };
-
-		auto dimRect = [&](int l, int t, int r, int b)
-		{
-			if (r > l && b > t)
-				pDC->AlphaBlend(l, t, r - l, b - t, &maskDC, 0, 0, 1, 1, bf);
-		};
-		dimRect(clientRect.left, clientRect.top, clientRect.right, selRect.top);
-		dimRect(clientRect.left, selRect.bottom, clientRect.right, clientRect.bottom);
-		dimRect(clientRect.left, selRect.top, selRect.left, selRect.bottom);
-		dimRect(selRect.right, selRect.top, clientRect.right, selRect.bottom);
-
-		maskDC.SelectObject(pOldMask);
-	}
-
-	Gdiplus::Graphics graphics(pDC->GetSafeHdc());
-	graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-
-	// 2. 绘制蓝色高亮选框及 8 个控制点锚点
-	Gdiplus::Pen borderPen(Gdiplus::Color(255, 26, 115, 232), 1.8f);
-	graphics.DrawRectangle(&borderPen,
-		selRect.left, selRect.top, max(1, selRect.Width() - 1), max(1, selRect.Height() - 1));
-
-	const CPoint anchors[8] = {
-		{ selRect.left, selRect.top },
-		{ (selRect.left + selRect.right) / 2, selRect.top },
-		{ selRect.right - 1, selRect.top },
-		{ selRect.right - 1, (selRect.top + selRect.bottom) / 2 },
-		{ selRect.right - 1, selRect.bottom - 1 },
-		{ (selRect.left + selRect.right) / 2, selRect.bottom - 1 },
-		{ selRect.left, selRect.bottom - 1 },
-		{ selRect.left, (selRect.top + selRect.bottom) / 2 }
-	};
-	Gdiplus::SolidBrush handleFill(Gdiplus::Color(255, 255, 255, 255));
-	Gdiplus::Pen handlePen(Gdiplus::Color(255, 26, 115, 232), 1.2f);
-	for (const CPoint& pt : anchors)
-	{
-		Gdiplus::Rect hr(pt.x - 3, pt.y - 3, 6, 6);
-		graphics.FillRectangle(&handleFill, hr);
-		graphics.DrawRectangle(&handlePen, hr);
-	}
-
-	if (!m_captureBarFont.GetSafeHandle())
-	{
-		m_captureBarFont.CreateFont(-13, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, 0,
-			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-			CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑"));
-	}
-
-	auto drawRoundPill = [&](const CRect& rc, float radius, Gdiplus::Color fill,
-		Gdiplus::Color border, bool withBorder)
-	{
-		if (rc.Width() <= 2 || rc.Height() <= 2)
-			return;
-		const float r = max(1.0f, min(radius, min(rc.Width(), rc.Height()) * 0.5f));
-		const float d = r * 2.0f;
-		Gdiplus::RectF rf(static_cast<Gdiplus::REAL>(rc.left) + 0.5f,
-			static_cast<Gdiplus::REAL>(rc.top) + 0.5f,
-			static_cast<Gdiplus::REAL>(rc.Width() - 1),
-			static_cast<Gdiplus::REAL>(rc.Height() - 1));
-		Gdiplus::GraphicsPath path;
-		path.AddArc(rf.X, rf.Y, d, d, 180.0f, 90.0f);
-		path.AddArc(rf.GetRight() - d, rf.Y, d, d, 270.0f, 90.0f);
-		path.AddArc(rf.GetRight() - d, rf.GetBottom() - d, d, d, 0.0f, 90.0f);
-		path.AddArc(rf.X, rf.GetBottom() - d, d, d, 90.0f, 90.0f);
-		path.CloseFigure();
-		Gdiplus::SolidBrush b(fill);
-		graphics.FillPath(&b, &path);
-		if (withBorder)
-		{
-			Gdiplus::Pen p(border, 1.0f);
-			graphics.DrawPath(&p, &path);
-		}
-	};
-
-	pDC->SetBkMode(TRANSPARENT);
-	CFont* pOldFont = pDC->SelectObject(&m_captureBarFont);
-
-	// 3. 左上角输出像素尺寸提示胶囊
-	CSize pxSize(0, 0);
-	int outDpi = 300;
-	if (ComputeCapturePixelSizePreview(selRect, pxSize, outDpi))
-	{
-		CString badgeText;
-		badgeText.Format(_T("%d × %d px (%d DPI)"), pxSize.cx, pxSize.cy, outDpi);
-		const CSize ext = pDC->GetTextExtent(badgeText);
-		const int badgeW = ext.cx + 18;
-		const int badgeH = 24;
-		int badgeX = max(clientRect.left + 6, min(selRect.left, clientRect.right - badgeW - 6));
-		int badgeY = (selRect.top >= badgeH + 8) ? (selRect.top - badgeH - 6) : (selRect.top + 6);
-		CRect badgeRect(badgeX, badgeY, badgeX + badgeW, badgeY + badgeH);
-		drawRoundPill(badgeRect, 5.0f, Gdiplus::Color(220, 28, 33, 40),
-			Gdiplus::Color(180, 70, 80, 95), false);
-		pDC->SetTextColor(RGB(245, 248, 252));
-		pDC->DrawText(badgeText, &badgeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-	}
-
-	// 4. 释放鼠标后在选框右下角显示浮动操作条：[复制截图] [保存 PNG] [取消]
-	for (auto& r : m_captureActionRects)
-		r.SetRectEmpty();
-
-	if (m_hasCaptureRect && !m_isDraggingCaptureRect)
-	{
-		const int barH = 36;
-		const int pad = 5;
-		const int btnGap = 6;
-		const int btnCopyW = 86;
-		const int btnSaveW = 86;
-		const int btnCancelW = 56;
-		const int barW = pad * 2 + btnCopyW + btnSaveW + btnCancelW + btnGap * 2;
-
-		int barX = selRect.right - barW;
-		barX = max(clientRect.left + 8, min(barX, clientRect.right - barW - 8));
-		int barY = selRect.bottom + 8;
-		if (barY + barH + 6 > clientRect.bottom)
-		{
-			barY = (selRect.top >= barH + 14) ? (selRect.top - barH - 8) : (selRect.bottom - barH - 8);
-		}
-		barY = max(clientRect.top + 6, min(barY, clientRect.bottom - barH - 6));
-
-		CRect barRect(barX, barY, barX + barW, barY + barH);
-		const bool dark = (m_readingMode == READING_NIGHT);
-		drawRoundPill(barRect, 8.0f,
-			dark ? Gdiplus::Color(245, 40, 44, 50) : Gdiplus::Color(248, 255, 255, 255),
-			dark ? Gdiplus::Color(255, 72, 79, 88) : Gdiplus::Color(255, 206, 218, 235),
-			true);
-
-		const int btnTop = barY + pad;
-		const int btnBottom = barY + barH - pad;
-		m_captureActionRects[CAPTURE_ACT_COPY].SetRect(barX + pad, btnTop,
-			barX + pad + btnCopyW, btnBottom);
-		m_captureActionRects[CAPTURE_ACT_SAVE].SetRect(
-			m_captureActionRects[CAPTURE_ACT_COPY].right + btnGap, btnTop,
-			m_captureActionRects[CAPTURE_ACT_COPY].right + btnGap + btnSaveW, btnBottom);
-		m_captureActionRects[CAPTURE_ACT_CANCEL].SetRect(
-			m_captureActionRects[CAPTURE_ACT_SAVE].right + btnGap, btnTop,
-			m_captureActionRects[CAPTURE_ACT_SAVE].right + btnGap + btnCancelW, btnBottom);
-
-		const LPCTSTR labels[3] = { _T("复制截图"), _T("保存 PNG"), _T("取消") };
-		for (int i = 0; i < 3; ++i)
-		{
-			const bool hovered = (m_hoverCaptureAction == i);
-			const bool pressed = (m_pressedCaptureAction == i);
-			if (i == CAPTURE_ACT_COPY)
-			{
-				Gdiplus::Color fill = pressed ? Gdiplus::Color(255, 18, 92, 192) :
-					(hovered ? Gdiplus::Color(255, 22, 105, 215) : Gdiplus::Color(255, 29, 124, 243));
-				drawRoundPill(m_captureActionRects[i], 5.0f, fill, fill, false);
-				pDC->SetTextColor(RGB(255, 255, 255));
-			}
-			else
-			{
-				if (hovered || pressed)
-				{
-					Gdiplus::Color fill = dark ?
-						(pressed ? Gdiplus::Color(255, 68, 75, 85) : Gdiplus::Color(255, 56, 62, 70)) :
-						(pressed ? Gdiplus::Color(255, 216, 230, 248) : Gdiplus::Color(255, 234, 242, 253));
-					drawRoundPill(m_captureActionRects[i], 5.0f, fill, fill, false);
-				}
-				pDC->SetTextColor(dark ? RGB(228, 233, 238) : RGB(36, 44, 54));
-			}
-			pDC->DrawText(labels[i], &m_captureActionRects[i],
-				DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		}
-	}
-
-	pDC->SelectObject(pOldFont);
-}
-
-bool CXiaoGongPDFDlg::RenderCapturedRegionBuffer(const CRect& viewSelRect,
-	ExportBitmapBuffer& outBuffer, int& outDpi)
-{
-	outBuffer = ExportBitmapBuffer{};
-	outDpi = 300;
-	if (!m_ctx || !m_doc || m_totalPages <= 0 || viewSelRect.Width() < 2 || viewSelRect.Height() < 2)
-		return false;
-
-	struct PageSliceHit
-	{
-		int pageNumber;
-		fz_rect bounds;
-		int rotation;
-		float effW;
-		float effH;
-		float viewScale;
-		int offsetX;
-		int offsetY;
-		CRect inter;
-	};
-	std::vector<PageSliceHit> hits;
-	CRect unionClipped(0, 0, 0, 0);
-
-	for (int p = 0; p < m_totalPages; ++p)
-	{
-		if (p < static_cast<int>(m_pageYPositions.size()) &&
-			p < static_cast<int>(m_pageHeights.size()))
-		{
-			const int pageTopView = m_pageYPositions[p] - m_scrollPosition + m_panOffset.y;
-			const int pageBottomView = pageTopView + m_pageHeights[p];
-			if (pageBottomView < viewSelRect.top || pageTopView > viewSelRect.bottom)
-				continue;
-		}
-
-		fz_rect bounds = {};
-		float viewScale = 0.0f;
-		int offsetX = 0;
-		int offsetY = 0;
-		if (!GetSelectionPageTransform(p, bounds, viewScale, offsetX, offsetY))
-			continue;
-
-		const int rotation = GetPageRotation(p);
-		const float origW = bounds.x1 - bounds.x0;
-		const float origH = bounds.y1 - bounds.y0;
-		const float effW = (rotation == 90 || rotation == 270) ? origH : origW;
-		const float effH = (rotation == 90 || rotation == 270) ? origW : origH;
-		CRect pageRect(offsetX, offsetY,
-			offsetX + ClampRenderDimension(effW * viewScale),
-			offsetY + ClampRenderDimension(effH * viewScale));
-
-		CRect inter;
-		if (inter.IntersectRect(&viewSelRect, &pageRect) && !inter.IsRectEmpty())
-		{
-			if (hits.empty())
-				unionClipped = inter;
-			else
-				unionClipped.UnionRect(&unionClipped, &inter);
-			hits.push_back({ p, bounds, rotation, effW, effH, viewScale, offsetX, offsetY, inter });
-		}
-	}
-
-	if (hits.empty() || unionClipped.Width() < 2 || unionClipped.Height() < 2)
-		return false;
-
-	constexpr float MIN_SCALE = 300.0f / 72.0f;
-	constexpr float MAX_SCALE = 600.0f / 72.0f;
-	constexpr double MAX_CAPTURE_PIXELS = 36.0 * 1024.0 * 1024.0;
-
-	const float baseViewScale = max(0.01f, hits.front().viewScale);
-	float renderScale = min(MAX_SCALE, max(MIN_SCALE, baseViewScale * 1.5f));
-	float ratio = renderScale / baseViewScale;
-	const double estPixels = static_cast<double>(unionClipped.Width()) *
-		static_cast<double>(unionClipped.Height()) * ratio * ratio;
-	if (estPixels > MAX_CAPTURE_PIXELS)
-	{
-		ratio *= static_cast<float>(std::sqrt(MAX_CAPTURE_PIXELS / estPixels));
-		renderScale = baseViewScale * ratio;
-	}
-	outDpi = max(72, static_cast<int>(renderScale * 72.0f + 0.5f));
-
-	auto renderSubPage = [&](const PageSliceHit& h, ExportBitmapBuffer& sliceBuf) -> bool
-	{
-		const float ptLeft = max(0.0f, min(h.effW, (h.inter.left - h.offsetX) / h.viewScale));
-		const float ptTop = max(0.0f, min(h.effH, (h.inter.top - h.offsetY) / h.viewScale));
-		const float ptRight = max(ptLeft, min(h.effW, (h.inter.right - h.offsetX) / h.viewScale));
-		const float ptBottom = max(ptTop, min(h.effH, (h.inter.bottom - h.offsetY) / h.viewScale));
-
-		const int cropX = static_cast<int>(std::floor(ptLeft * renderScale));
-		const int cropY = static_cast<int>(std::floor(ptTop * renderScale));
-		const int cropW = max(1, static_cast<int>(std::ceil(ptRight * renderScale)) - cropX);
-		const int cropH = max(1, static_cast<int>(std::ceil(ptBottom * renderScale)) - cropY);
-		const int stride = cropW * 4;
-
-		try
-		{
-			sliceBuf.bgra.assign(static_cast<size_t>(stride) * static_cast<size_t>(cropH), 0xFF);
-		}
-		catch (...)
-		{
-			return false;
-		}
-		sliceBuf.width = cropW;
-		sliceBuf.height = cropH;
-		sliceBuf.stride = stride;
-
-		BYTE* pSamples = sliceBuf.bgra.data();
-		bool rendered = false;
-		fz_var(rendered);
-
-		CSingleLock lock(&m_renderLock, TRUE);
-		fz_page* pPage = nullptr;
-		fz_pixmap* pPixmap = nullptr;
-		fz_device* pDev = nullptr;
-		fz_var(pPage);
-		fz_var(pPixmap);
-		fz_var(pDev);
-		fz_try(m_ctx)
-		{
-			pPage = fz_load_page(m_ctx, m_doc, h.pageNumber);
-			if (!pPage)
-				fz_throw(m_ctx, FZ_ERROR_GENERIC, "Failed to load page for region capture");
-			pPixmap = fz_new_pixmap_with_data(m_ctx, fz_device_bgr(m_ctx),
-				cropW, cropH, nullptr, 1, stride, pSamples);
-			fz_clear_pixmap_with_value(m_ctx, pPixmap, 0xff);
-			fz_matrix ctm = BuildPageRenderMatrix(h.bounds, renderScale, h.rotation);
-			ctm = fz_concat(ctm, fz_translate(static_cast<float>(-cropX), static_cast<float>(-cropY)));
-			pDev = fz_new_draw_device(m_ctx, ctm, pPixmap);
-			fz_run_page(m_ctx, pPage, pDev, fz_identity, nullptr);
-			fz_close_device(m_ctx, pDev);
-			rendered = true;
-		}
-		fz_always(m_ctx)
-		{
-			if (pDev)
-				fz_drop_device(m_ctx, pDev);
-			if (pPixmap)
-				fz_drop_pixmap(m_ctx, pPixmap);
-			if (pPage)
-				fz_drop_page(m_ctx, pPage);
-		}
-		fz_catch(m_ctx)
-		{
-			rendered = false;
-		}
-		return rendered;
-	};
-
-	// 单页框选（绝大多数场景）：直接输出零拷贝切片缓冲区
-	if (hits.size() == 1)
-	{
-		return renderSubPage(hits.front(), outBuffer);
-	}
-
-	// 跨页框选：合成所有命中页的高清局部渲染切片
-	const int canvasW = max(1, static_cast<int>(std::round(unionClipped.Width() * ratio)));
-	const int canvasH = max(1, static_cast<int>(std::round(unionClipped.Height() * ratio)));
-	const int canvasStride = canvasW * 4;
-	try
-	{
-		outBuffer.bgra.assign(static_cast<size_t>(canvasStride) * static_cast<size_t>(canvasH), 0xFF);
-	}
-	catch (...)
-	{
-		return false;
-	}
-	outBuffer.width = canvasW;
-	outBuffer.height = canvasH;
-	outBuffer.stride = canvasStride;
-
-	for (const PageSliceHit& h : hits)
-	{
-		ExportBitmapBuffer slice;
-		if (!renderSubPage(h, slice))
-			return false;
-
-		const int dstX = max(0, static_cast<int>(std::round((h.inter.left - unionClipped.left) * ratio)));
-		const int dstY = max(0, static_cast<int>(std::round((h.inter.top - unionClipped.top) * ratio)));
-		const int copyW = min(slice.width, canvasW - dstX);
-		const int copyH = min(slice.height, canvasH - dstY);
-		for (int row = 0; row < copyH; ++row)
-		{
-			BYTE* pDst = outBuffer.bgra.data() +
-				static_cast<size_t>(dstY + row) * canvasStride +
-				static_cast<size_t>(dstX) * 4;
-			const BYTE* pSrc = slice.bgra.data() + static_cast<size_t>(row) * slice.stride;
-			std::memcpy(pDst, pSrc, static_cast<size_t>(copyW) * 4);
-		}
-	}
-	return true;
+	m_areaCapture.DrawOverlay(
+		pDC, clientRect, IsDarkReadingMode(m_readingMode),
+		GetActiveDocument(), m_layoutEngine, m_panOffset, m_renderLock);
 }
 
 void CXiaoGongPDFDlg::CopyCapturedRegionToClipboard()
 {
-	if (!m_isAreaCaptureMode || !m_hasCaptureRect)
+	if (!m_areaCapture.IsActive() || !m_areaCapture.HasCaptureRect() || !m_pdfView.GetSafeHwnd())
 		return;
 
-	const CRect selRect = GetNormalizedCaptureViewRect();
-	ExportBitmapBuffer buffer;
-	int outDpi = 300;
-	if (!RenderCapturedRegionBuffer(selRect, buffer, outDpi))
+	CRect viewClient;
+	m_pdfView.GetClientRect(&viewClient);
+
+	CString statusMsg;
+	CString errorMsg;
+	bool fatalClipboardErr = false;
+	if (!m_areaCapture.CopyToClipboard(
+		GetSafeHwnd(), viewClient, GetActiveDocument(), m_layoutEngine,
+		m_panOffset, m_renderLock, statusMsg, errorMsg, fatalClipboardErr))
 	{
-		MessageBox(_T("渲染所选区域失败，请重试。"), _T("提示"), MB_OK | MB_ICONWARNING);
+		MessageBox(errorMsg, fatalClipboardErr ? _T("错误") : _T("提示"),
+			MB_OK | (fatalClipboardErr ? MB_ICONERROR : MB_ICONWARNING));
 		return;
 	}
 
-	if (!CopyBgrxBufferToClipboard(GetSafeHwnd(), buffer.bgra.data(),
-		buffer.width, buffer.height, buffer.stride))
+	UpdateSnapshotButtonColors();
+	InvalidateSelection();
+	if (m_pdfView.GetSafeHwnd())
 	{
-		MessageBox(_T("无法将截图写入剪贴板。"), _T("错误"), MB_OK | MB_ICONERROR);
-		return;
+		SendMessage(WM_SETCURSOR,
+			reinterpret_cast<WPARAM>(m_pdfView.GetSafeHwnd()),
+			MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
 	}
-
-	CancelAreaCaptureMode(false);
-	CString msg;
-	msg.Format(_T("已复制高清区域截图到剪贴板 (%d×%d px, %d DPI)"),
-		buffer.width, buffer.height, outDpi);
-	SetStatusBarMessage(msg);
+	SetStatusBarMessage(statusMsg);
 }
 
 void CXiaoGongPDFDlg::SaveCapturedRegionAsPng()
 {
-	if (!m_isAreaCaptureMode || !m_hasCaptureRect)
+	if (!m_areaCapture.IsActive() || !m_areaCapture.HasCaptureRect() || !m_pdfView.GetSafeHwnd())
 		return;
 
-	const CRect selRect = GetNormalizedCaptureViewRect();
-	ExportBitmapBuffer buffer;
-	int outDpi = 300;
-	if (!RenderCapturedRegionBuffer(selRect, buffer, outDpi))
+	CRect viewClient;
+	m_pdfView.GetClientRect(&viewClient);
+
+	CString statusMsg;
+	CString errorMsg;
+	bool userCancelled = false;
+	const bool saved = m_areaCapture.SaveAsPng(
+		this, viewClient, GetActiveDocument(), m_layoutEngine,
+		m_panOffset, m_renderLock,
+		[this](const CString& defaultPath) -> CString
+		{
+			ScopedFileWatchSuspend suspendWatch(this);
+			CFileDialog saveDlg(FALSE, _T("png"), defaultPath,
+				OFN_HIDEREADONLY | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
+				_T("PNG 高清无损图片 (*.png)|*.png||"), this);
+			if (saveDlg.DoModal() != IDOK)
+				return CString();
+			return saveDlg.GetPathName();
+		},
+		statusMsg, errorMsg, userCancelled);
+
+	if (!saved)
 	{
-		MessageBox(_T("渲染所选区域失败，请重试。"), _T("提示"), MB_OK | MB_ICONWARNING);
+		if (!userCancelled && !errorMsg.IsEmpty())
+		{
+			MessageBox(errorMsg, _T("保存失败"), MB_OK | MB_ICONERROR);
+		}
 		return;
 	}
 
-	CString baseName(_T("PDF截图"));
-	CString initialDir;
-	if (CPDFDocument* pDoc = GetActiveDocument())
+	UpdateSnapshotButtonColors();
+	InvalidateSelection();
+	if (m_pdfView.GetSafeHwnd())
 	{
-		const CString fullPath = pDoc->GetFilePath();
-		const int slash = max(fullPath.ReverseFind(_T('\\')), fullPath.ReverseFind(_T('/')));
-		if (slash > 0)
-			initialDir = fullPath.Left(slash);
-		CString fileName = pDoc->GetFileName();
-		const int dot = fileName.ReverseFind(_T('.'));
-		if (dot > 0)
-			fileName = fileName.Left(dot);
-		if (!fileName.IsEmpty())
-			baseName = fileName;
+		SendMessage(WM_SETCURSOR,
+			reinterpret_cast<WPARAM>(m_pdfView.GetSafeHwnd()),
+			MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
 	}
-
-	CString defaultName;
-	defaultName.Format(_T("%s_第%d页_区域截图.png"), baseName.GetString(), m_currentPage + 1);
-	if (!initialDir.IsEmpty())
-		defaultName = initialDir + _T("\\") + defaultName;
-
-	ScopedFileWatchSuspend suspendWatch(this);
-	CFileDialog saveDlg(FALSE, _T("png"), defaultName,
-		OFN_HIDEREADONLY | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
-		_T("PNG 高清无损图片 (*.png)|*.png||"), this);
-	if (saveDlg.DoModal() != IDOK)
-		return;
-
-	const CString savePath = saveDlg.GetPathName();
-	if (!SaveBgrxBufferToImageFile(buffer.bgra.data(), buffer.width, buffer.height,
-		buffer.stride, savePath, ExportImageFormat::Png, outDpi))
-	{
-		MessageBox(_T("保存 PNG 图片失败，请检查目标路径权限与磁盘空间。"),
-			_T("保存失败"), MB_OK | MB_ICONERROR);
-		return;
-	}
-
-	CancelAreaCaptureMode(false);
-	CString msg;
-	msg.Format(_T("高清区域截图已保存：%s (%d×%d px)"),
-		savePath.GetString(), buffer.width, buffer.height);
-	SetStatusBarMessage(msg);
+	SetStatusBarMessage(statusMsg);
 }
 
 bool CXiaoGongPDFDlg::RenderDocumentPageBuffer(int pageNumber, float targetScale,
 	double maxPixels, ExportBitmapBuffer& outBuffer)
 {
 	outBuffer = ExportBitmapBuffer{};
-	if (!m_ctx || !m_doc || pageNumber < 0 || pageNumber >= m_totalPages || targetScale <= 0.0f)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() ||
+		pageNumber < 0 || pageNumber >= pDoc->GetTotalPages() || targetScale <= 0.0f)
+	{
 		return false;
+	}
 
 	fz_rect bounds = {};
 	if (!TryGetPageBaseBounds(pageNumber, bounds))
 		return false;
 
-	const int rotation = GetPageRotation(pageNumber);
+	const int rotation = pDoc->GetPageRotation(pageNumber);
 	const float origW = bounds.x1 - bounds.x0;
 	const float origH = bounds.y1 - bounds.y0;
 	const float effW = max(1.0f, (rotation == 90 || rotation == 270) ? origH : origW);
@@ -10536,36 +7936,41 @@ bool CXiaoGongPDFDlg::RenderDocumentPageBuffer(int pageNumber, float targetScale
 	fz_var(rendered);
 
 	CSingleLock lock(&m_renderLock, TRUE);
+	fz_context* ctx = pDoc->GetContext();
+	fz_document* doc = pDoc->GetDocument();
+	if (!ctx || !doc)
+		return false;
+
 	fz_page* pPage = nullptr;
 	fz_pixmap* pPixmap = nullptr;
 	fz_device* pDev = nullptr;
 	fz_var(pPage);
 	fz_var(pPixmap);
 	fz_var(pDev);
-	fz_try(m_ctx)
+	fz_try(ctx)
 	{
-		pPage = fz_load_page(m_ctx, m_doc, pageNumber);
+		pPage = fz_load_page(ctx, doc, pageNumber);
 		if (!pPage)
-			fz_throw(m_ctx, FZ_ERROR_GENERIC, "Failed to load page for image export");
-		pPixmap = fz_new_pixmap_with_data(m_ctx, fz_device_bgr(m_ctx),
+			fz_throw(ctx, FZ_ERROR_GENERIC, "Failed to load page for image export");
+		pPixmap = fz_new_pixmap_with_data(ctx, fz_device_bgr(ctx),
 			width, height, nullptr, 1, stride, pSamples);
-		fz_clear_pixmap_with_value(m_ctx, pPixmap, 0xff);
+		fz_clear_pixmap_with_value(ctx, pPixmap, 0xff);
 		const fz_matrix ctm = BuildPageRenderMatrix(bounds, scale, rotation);
-		pDev = fz_new_draw_device(m_ctx, ctm, pPixmap);
-		fz_run_page(m_ctx, pPage, pDev, fz_identity, nullptr);
-		fz_close_device(m_ctx, pDev);
+		pDev = fz_new_draw_device(ctx, ctm, pPixmap);
+		fz_run_page(ctx, pPage, pDev, fz_identity, nullptr);
+		fz_close_device(ctx, pDev);
 		rendered = true;
 	}
-	fz_always(m_ctx)
+	fz_always(ctx)
 	{
 		if (pDev)
-			fz_drop_device(m_ctx, pDev);
+			fz_drop_device(ctx, pDev);
 		if (pPixmap)
-			fz_drop_pixmap(m_ctx, pPixmap);
+			fz_drop_pixmap(ctx, pPixmap);
 		if (pPage)
-			fz_drop_page(m_ctx, pPage);
+			fz_drop_page(ctx, pPage);
 	}
-	fz_catch(m_ctx)
+	fz_catch(ctx)
 	{
 		rendered = false;
 	}
@@ -10574,35 +7979,16 @@ bool CXiaoGongPDFDlg::RenderDocumentPageBuffer(int pageNumber, float targetScale
 
 void CXiaoGongPDFDlg::CopyCurrentPageAsImage()
 {
-	if (!m_doc || m_totalPages <= 0 || m_currentPage < 0 || m_currentPage >= m_totalPages)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 		return;
-
-	ExportBitmapBuffer buffer;
-	constexpr float SCALE_300_DPI = 300.0f / 72.0f;
-	constexpr double MAX_PAGE_PIXELS = 32.0 * 1024.0 * 1024.0;
-	if (!RenderDocumentPageBuffer(m_currentPage, SCALE_300_DPI, MAX_PAGE_PIXELS, buffer))
-	{
-		MessageBox(_T("渲染当前页面图片失败。"), _T("错误"), MB_OK | MB_ICONERROR);
-		return;
-	}
-
-	if (CopyBgrxBufferToClipboard(GetSafeHwnd(), buffer.bgra.data(),
-		buffer.width, buffer.height, buffer.stride))
-	{
-		CString msg;
-		msg.Format(_T("已将第 %d 页高清图片复制到剪贴板 (%d×%d px)"),
-			m_currentPage + 1, buffer.width, buffer.height);
-		SetStatusBarMessage(msg);
-	}
-	else
-	{
-		MessageBox(_T("无法将页面图片复制到剪贴板。"), _T("错误"), MB_OK | MB_ICONERROR);
-	}
+	CopySpecificPageAsImage(pDoc->GetCurrentPage());
 }
 
 void CXiaoGongPDFDlg::OnMenuExportImages()
 {
-	if (!m_doc || m_totalPages <= 0)
+	CPDFDocument* pActiveDoc = GetActiveDocument();
+	if (!pActiveDoc || !pActiveDoc->IsOpen() || pActiveDoc->GetTotalPages() <= 0)
 	{
 		MessageBox(_T("请先打开 PDF 文档"), _T("提示"), MB_OK | MB_ICONINFORMATION);
 		return;
@@ -10611,14 +7997,15 @@ void CXiaoGongPDFDlg::OnMenuExportImages()
 	CancelAreaCaptureMode(false);
 	ScopedFileWatchSuspend suspendFileWatch(this);
 
-	CPDFDocument* pActiveDoc = GetActiveDocument();
-	const CString docPath = pActiveDoc ? pActiveDoc->GetFilePath() : CString();
+	const int totalPages = pActiveDoc->GetTotalPages();
+	const int curPage = max(0, min(pActiveDoc->GetCurrentPage(), totalPages - 1));
+	const CString docPath = pActiveDoc->GetFilePath();
 
 	CString summary;
 	const bool exported = RunExportPagesToImages(
 		this,
-		m_totalPages,
-		max(0, min(m_currentPage, m_totalPages - 1)),
+		totalPages,
+		curPage,
 		docPath,
 		[this, pActiveDoc](int pageIndex, float& outWidthPt, float& outHeightPt) -> bool
 		{
@@ -10644,15 +8031,15 @@ void CXiaoGongPDFDlg::OnMenuExportImages()
 		SetStatusBarMessage(summary);
 }
 
-// 清除当前选择
 void CXiaoGongPDFDlg::ClearSelection()
 {
-	if (m_selectionTextPage && m_ctx)
+	if (m_selectionTextPage && m_selectionTextCtx)
 	{
 		CSingleLock lock(&m_renderLock, TRUE);
-		fz_drop_stext_page(m_ctx, m_selectionTextPage);
+		fz_drop_stext_page(m_selectionTextCtx, m_selectionTextPage);
 	}
 	m_selectionTextPage = nullptr;
+	m_selectionTextCtx = nullptr;
 	m_selectionQuads.clear();
 	m_selectedText.Empty();
 	m_hasSelection = false;
@@ -10666,42 +8053,39 @@ void CXiaoGongPDFDlg::ClearSelection()
 		rc.SetRectEmpty();
 }
 
-// 重绘视图以更新选择高亮
 void CXiaoGongPDFDlg::InvalidateSelection()
 {
 	if (m_pdfView.GetSafeHwnd())
 		m_pdfView.Invalidate(FALSE);
 }
 
-// 计算页面在视图中的实际缩放与偏移（与 RenderVisiblePages 单页/双页/封面布局完全同源）
 bool CXiaoGongPDFDlg::GetSelectionPageTransform(int pageNumber, fz_rect& bounds,
 	float& scale, int& offsetX, int& offsetY)
 {
-	if (!TryGetPageBaseBounds(pageNumber, bounds))
+	if (!m_pdfView.GetSafeHwnd())
 		return false;
-	if (pageNumber < 0 || pageNumber >= (int)m_pageYPositions.size())
-		return false;
-
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
-	scale = m_uniformScale;
-	if (!GetPageViewPlacement(pageNumber, viewRect.Width(), offsetX, offsetY))
-		return false;
-	return scale > 0.0f;
+	return m_layoutEngine.GetPageTransform(
+		GetActiveDocument(), pageNumber, viewRect.Width(), m_panOffset, m_dpi,
+		bounds, scale, offsetX, offsetY, &m_renderLock);
 }
 
 void CXiaoGongPDFDlg::UpdateSelectedText()
 {
 	m_selectionQuads.clear();
 	m_selectedText.Empty();
-	if (!m_selectionTextPage || !m_ctx || m_selPageNumber < 0)
+	if (!m_selectionTextPage || !m_selectionTextCtx || m_selPageNumber < 0)
 		return;
 
-	float startX, startY, endX, endY;
+	float startX = 0.0f, startY = 0.0f, endX = 0.0f, endY = 0.0f;
 	if (!ScreenPointToPdfCoords(m_selStartView, m_selPageNumber, startX, startY) ||
 		!ScreenPointToPdfCoords(m_selEndView, m_selPageNumber, endX, endY))
+	{
 		return;
+	}
 
+	fz_context* ctx = m_selectionTextCtx;
 	const fz_point start = { startX, startY };
 	const fz_point end = { endX, endY };
 	m_selectionQuads.resize(4096);
@@ -10714,21 +8098,19 @@ void CXiaoGongPDFDlg::UpdateSelectedText()
 
 	{
 		CSingleLock lock(&m_renderLock, TRUE);
-		fz_try(m_ctx)
+		fz_try(ctx)
 		{
-			count = fz_highlight_selection(m_ctx, m_selectionTextPage,
-				start, end, m_selectionQuads.data(), (int)m_selectionQuads.size());
+			count = fz_highlight_selection(ctx, m_selectionTextPage,
+				start, end, m_selectionQuads.data(), static_cast<int>(m_selectionQuads.size()));
 			if (!m_isSelecting && count > 0)
-			{
-				utf8 = fz_copy_selection(m_ctx, m_selectionTextPage, start, end, 1);
-			}
+				utf8 = fz_copy_selection(ctx, m_selectionTextPage, start, end, 1);
 			succeeded = true;
 		}
-		fz_catch(m_ctx)
+		fz_catch(ctx)
 		{
 			if (utf8)
 			{
-				fz_free(m_ctx, utf8);
+				fz_free(ctx, utf8);
 				utf8 = nullptr;
 			}
 			succeeded = false;
@@ -10742,25 +8124,26 @@ void CXiaoGongPDFDlg::UpdateSelectedText()
 		return;
 	}
 
-	m_selectionQuads.resize(max(0, min(count, (int)m_selectionQuads.size())));
+	m_selectionQuads.resize(max(0, min(count, static_cast<int>(m_selectionQuads.size()))));
 	if (utf8)
 	{
 		m_selectedText = CA2W(utf8, CP_UTF8);
 		CSingleLock lock(&m_renderLock, TRUE);
-		fz_free(m_ctx, utf8);
+		fz_free(ctx, utf8);
 	}
 }
 
-// 绘制与文字行贴合的选择高亮
 void CXiaoGongPDFDlg::UpdateSelectionHighlight(CDC* pDC, int pageNumber)
 {
 	if ((!m_hasSelection && !m_isSelecting) || pageNumber != m_selPageNumber ||
 		m_selectionQuads.empty())
+	{
 		return;
+	}
 
 	fz_rect bounds;
-	float scale;
-	int offsetX, offsetY;
+	float scale = 0.0f;
+	int offsetX = 0, offsetY = 0;
 	if (!GetSelectionPageTransform(pageNumber, bounds, scale, offsetX, offsetY))
 		return;
 
@@ -10774,19 +8157,21 @@ void CXiaoGongPDFDlg::UpdateSelectionHighlight(CDC* pDC, int pageNumber)
 	colorDC.FillSolidRect(0, 0, 1, 1, RGB(51, 153, 255));
 	BLENDFUNCTION blend = { AC_SRC_OVER, 0, 110, 0 };
 
+	const int rotation = GetPageRotation(pageNumber);
 	for (const fz_quad& quad : m_selectionQuads)
 	{
-		CRect rect = TransformQuadToBitmapRect(quad, bounds, GetPageRotation(pageNumber), scale);
+		CRect rect = TransformQuadToBitmapRect(quad, bounds, rotation, scale);
 		rect.OffsetRect(offsetX, offsetY);
 		CRect clipped;
 		if (clipped.IntersectRect(&rect, &viewRect) && !clipped.IsRectEmpty())
+		{
 			pDC->AlphaBlend(clipped.left, clipped.top, clipped.Width(), clipped.Height(),
 				&colorDC, 0, 0, 1, 1, blend);
+		}
 	}
 	colorDC.SelectObject(oldBitmap);
 }
 
-// 提取选中文字
 CString CXiaoGongPDFDlg::ExtractSelectedText()
 {
 	return m_hasSelection ? m_selectedText : CString();
@@ -10802,14 +8187,14 @@ bool CXiaoGongPDFDlg::CopyTextToClipboard(const CString& text)
 	::EmptyClipboard();
 
 	bool copied = false;
-	const size_t byteSize = (text.GetLength() + 1) * sizeof(WCHAR);
+	const size_t byteSize = static_cast<size_t>(text.GetLength() + 1) * sizeof(WCHAR);
 	HGLOBAL hGlobal = ::GlobalAlloc(GMEM_MOVEABLE, byteSize);
 	if (hGlobal)
 	{
 		void* pData = ::GlobalLock(hGlobal);
 		if (pData)
 		{
-			memcpy(pData, (LPCTSTR)text, byteSize);
+			memcpy(pData, static_cast<LPCTSTR>(text), byteSize);
 			::GlobalUnlock(hGlobal);
 			if (::SetClipboardData(CF_UNICODETEXT, hGlobal))
 			{
@@ -10824,38 +8209,34 @@ bool CXiaoGongPDFDlg::CopyTextToClipboard(const CString& text)
 	return copied;
 }
 
-// 复制选中文本到剪贴板
 void CXiaoGongPDFDlg::CopySelectionToClipboard()
 {
 	CopyTextToClipboard(ExtractSelectedText());
 }
 
 // ============================================================================
-// PDF后台加载相关实现
+// PDF 后台加载线程与消息回调实现
 // ============================================================================
 
-// 后台加载线程函数
 UINT CXiaoGongPDFDlg::PDFLoadThreadProc(LPVOID pParam)
 {
-	PDFLoadParams* pParams = (PDFLoadParams*)pParam;
+	PDFLoadParams* pParams = static_cast<PDFLoadParams*>(pParam);
 	if (!pParams)
 		return 1;
 
-	// 执行PDF加载
 	if (!pParams->cancelled.load())
+	{
 		pParams->openResult = pParams->pDoc->OpenDocument(
 			pParams->utf8Path.data(),
 			pParams->utf8Password.empty() ? nullptr : pParams->utf8Password.data(),
 			&pParams->cancelled);
-	pParams->success = pParams->openResult == PDFOpenResult::Success;
-	if (!pParams->success)
-	{
-		pParams->errorMsg = _T("无法打开PDF文件");
 	}
+	pParams->success = (pParams->openResult == PDFOpenResult::Success);
+	if (!pParams->success)
+		pParams->errorMsg = _T("无法打开PDF文件");
 
-	// 通知主线程加载完成
 	if (pParams->notifyWnd)
-		::PostMessage(pParams->notifyWnd, WM_PDF_LOAD_COMPLETE, 0, (LPARAM)pParams);
+		::PostMessage(pParams->notifyWnd, WM_PDF_LOAD_COMPLETE, 0, reinterpret_cast<LPARAM>(pParams));
 
 	return 0;
 }
@@ -10874,14 +8255,12 @@ LRESULT CXiaoGongPDFDlg::OnPDFLoadCancelled(WPARAM wParam, LPARAM)
 	return 0;
 }
 
-// PDF加载完成消息处理
-LRESULT CXiaoGongPDFDlg::OnPDFLoadComplete(WPARAM wParam, LPARAM lParam)
+LRESULT CXiaoGongPDFDlg::OnPDFLoadComplete(WPARAM, LPARAM lParam)
 {
-	PDFLoadParams* pParams = (PDFLoadParams*)lParam;
+	PDFLoadParams* pParams = reinterpret_cast<PDFLoadParams*>(lParam);
 	if (!pParams || std::find(m_pendingLoads.begin(), m_pendingLoads.end(), pParams) == m_pendingLoads.end())
-	{
 		return 0;
-	}
+
 	if (m_closePending)
 	{
 		CleanupPendingLoad(pParams);
@@ -10898,13 +8277,12 @@ LRESULT CXiaoGongPDFDlg::OnPDFLoadComplete(WPARAM wParam, LPARAM lParam)
 		return 0;
 	}
 
-	// 检查加载结果
 	if (!pParams->success)
 	{
 		if (pParams->openResult == PDFOpenResult::PasswordRequired ||
 			pParams->openResult == PDFOpenResult::InvalidPassword)
 		{
-			const bool invalidPassword = pParams->openResult == PDFOpenResult::InvalidPassword;
+			const bool invalidPassword = (pParams->openResult == PDFOpenResult::InvalidPassword);
 			ReleaseLoadThread(pParams);
 			CloseProgressDialog(pParams);
 			if (!pParams->utf8Password.empty())
@@ -10913,7 +8291,7 @@ LRESULT CXiaoGongPDFDlg::OnPDFLoadComplete(WPARAM wParam, LPARAM lParam)
 				pParams->utf8Password.clear();
 			}
 
-			CString fileName = pParams->filePath.Mid(
+			const CString fileName = pParams->filePath.Mid(
 				max(pParams->filePath.ReverseFind(_T('\\')),
 					pParams->filePath.ReverseFind(_T('/'))) + 1);
 			CPasswordDialog passwordDlg(fileName, invalidPassword, this);
@@ -10941,7 +8319,7 @@ LRESULT CXiaoGongPDFDlg::OnPDFLoadComplete(WPARAM wParam, LPARAM lParam)
 				OpenNextRestoredTab();
 				return 0;
 			}
-			pParams->utf8Password.resize(length);
+			pParams->utf8Password.resize(static_cast<size_t>(length));
 			if (!WideCharToMultiByte(CP_UTF8, 0, password, -1,
 				pParams->utf8Password.data(), length, nullptr, nullptr))
 			{
@@ -10978,7 +8356,8 @@ LRESULT CXiaoGongPDFDlg::OnPDFLoadComplete(WPARAM wParam, LPARAM lParam)
 			pParams->pThread->ResumeThread();
 			return 0;
 		}
-		CString errMsg = pParams->errorMsg;
+
+		const CString errMsg = pParams->errorMsg;
 		CleanupPendingLoad(pParams);
 
 		MessageBox(errMsg, _T("错误"), MB_OK | MB_ICONERROR);
@@ -10987,20 +8366,21 @@ LRESULT CXiaoGongPDFDlg::OnPDFLoadComplete(WPARAM wParam, LPARAM lParam)
 		return 0;
 	}
 
-	// 加载成功，恢复此文件上次的阅读位置。
 	RestoreReadingPosition(pParams->pDoc);
-	// Keep restored tabs in saved order even when workers finish out of order.
-	int newIndex = (int)m_documents.size();
+
+	int newIndex = static_cast<int>(m_documents.size());
 	if (pParams->restoringSession)
 	{
 		auto requested = std::find_if(m_sessionRestorePaths.begin(), m_sessionRestorePaths.end(),
-			[pParams](const CString& path) {
+			[pParams](const CString& path)
+			{
 				return FullPathForComparison(path).CompareNoCase(pParams->filePath) == 0;
 			});
-		for (int i = 0; i < (int)m_documents.size(); ++i)
+		for (int i = 0; i < static_cast<int>(m_documents.size()); ++i)
 		{
 			auto existing = std::find_if(m_sessionRestorePaths.begin(), m_sessionRestorePaths.end(),
-				[this, i](const CString& path) {
+				[this, i](const CString& path)
+				{
 					return FullPathForComparison(path).CompareNoCase(m_documents[i]->GetFilePath()) == 0;
 				});
 			if (existing > requested)
@@ -11014,34 +8394,26 @@ LRESULT CXiaoGongPDFDlg::OnPDFLoadComplete(WPARAM wParam, LPARAM lParam)
 	if (m_activeDocIndex >= newIndex)
 		++m_activeDocIndex;
 
-	// 添加标签页
 	if (m_tabCtrl.GetSafeHwnd())
 	{
-		// ★★★ 如果是第一个文档，确保标签页控件可见
 		if (newIndex == 0 && m_documents.size() == 1)
-		{
 			m_tabCtrl.ShowWindow(SW_SHOW);
-		}
 
-		TCITEM tci = {0};
+		TCITEM tci = { 0 };
 		tci.mask = TCIF_TEXT | TCIF_PARAM;
 		tci.lParam = reinterpret_cast<LPARAM>(pParams->pDoc);
-		CString fullFileName = pParams->pDoc->GetFileName();
-		CString tabTitle = fullFileName;
+		CString tabTitle = pParams->pDoc->GetFileName();
 
-		// 去掉.pdf后缀
-		int dotPos = tabTitle.ReverseFind(_T('.'));
+		const int dotPos = tabTitle.ReverseFind(_T('.'));
 		if (dotPos != -1)
 		{
 			CString ext = tabTitle.Mid(dotPos);
 			ext.MakeLower();
 			if (ext == _T(".pdf"))
-			{
 				tabTitle = tabTitle.Left(dotPos);
-			}
 		}
 
-		tci.pszText = (LPTSTR)(LPCTSTR)tabTitle;
+		tci.pszText = const_cast<LPTSTR>(static_cast<LPCTSTR>(tabTitle));
 		m_tabCtrl.InsertItem(newIndex, &tci);
 		UpdateTabWidth();
 		if (!pParams->restoringSession || m_activeDocIndex < 0)
@@ -11049,30 +8421,29 @@ LRESULT CXiaoGongPDFDlg::OnPDFLoadComplete(WPARAM wParam, LPARAM lParam)
 		else
 			m_tabCtrl.SetCurSel(m_activeDocIndex);
 
-		// ★★★ 强制刷新标签页显示，避免显示异常
 		m_tabCtrl.RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ERASE | RDW_ALLCHILDREN);
 	}
 
 	if (!pParams->restoringSession || m_activeDocIndex < 0)
+	{
 		SwitchToDocument(newIndex);
+	}
+	else
+	{
+		// 会话恢复期间插入的非当前活动标签页立即保持极低内存状态（仅保留页面尺寸缓存）
+		pParams->pDoc->TrimInactiveCaches(true);
+	}
 
-	// 更新状态栏
 	UpdateStatusBar();
-
-	// ★★★ 添加到最近文件列表
 	AddRecentFile(pParams->filePath);
 
-	// 注册文件变化监听
 	m_fileWatcher.AddWatch(pParams->filePath, GetSafeHwnd());
 	if (!m_fileWatcher.IsRunning())
 		m_fileWatcher.Start();
 
-	// ★★★ 强制刷新显示，确保PDF页面立即显示
-	// 使用FALSE参数避免擦除背景，减少高刷新率显示器上的闪烁
 	Invalidate(FALSE);
 	UpdateWindow();
 
-	// 清理
 	pParams->pDoc = nullptr;
 	ReleaseLoadThread(pParams);
 	CloseProgressDialog(pParams);
@@ -11084,6 +8455,10 @@ LRESULT CXiaoGongPDFDlg::OnPDFLoadComplete(WPARAM wParam, LPARAM lParam)
 
 	return 0;
 }
+
+// ============================================================================
+// 外部文件修改监听与热重载实现
+// ============================================================================
 
 void CXiaoGongPDFDlg::FlushDeferredFileChanges()
 {
@@ -11103,13 +8478,13 @@ void CXiaoGongPDFDlg::FlushDeferredFileChanges()
 	}
 }
 
-LRESULT CXiaoGongPDFDlg::OnFileChanged(WPARAM wParam, LPARAM lParam)
+LRESULT CXiaoGongPDFDlg::OnFileChanged(WPARAM, LPARAM lParam)
 {
 	CString* pPath = reinterpret_cast<CString*>(lParam);
 	if (!pPath)
 		return 0;
 
-	CString changedPath = FullPathForComparison(*pPath);
+	const CString changedPath = FullPathForComparison(*pPath);
 	delete pPath;
 
 	if (m_closePending)
@@ -11131,7 +8506,7 @@ LRESULT CXiaoGongPDFDlg::OnFileChanged(WPARAM wParam, LPARAM lParam)
 		return 0;
 	}
 
-	for (int i = 0; i < (int)m_documents.size(); ++i)
+	for (int i = 0; i < static_cast<int>(m_documents.size()); ++i)
 	{
 		CPDFDocument* pDoc = m_documents[i];
 		if (!pDoc || pDoc->GetFilePath().IsEmpty())
@@ -11140,13 +8515,12 @@ LRESULT CXiaoGongPDFDlg::OnFileChanged(WPARAM wParam, LPARAM lParam)
 		if (FullPathForComparison(pDoc->GetFilePath()).CompareNoCase(changedPath) == 0 &&
 			pDoc->IsFileModified())
 		{
-			// 先刷新记录的修改时间，防止模态 MessageBox 期间重入弹出重复提示框
 			pDoc->UpdateLastWriteTime();
 
 			CString msg;
 			msg.Format(_T("文件 \"%s\" 已被外部程序修改，是否重新加载？"),
 				pDoc->GetFileName().GetString());
-			int ret = MessageBox(msg, _T("文件已修改"), MB_YESNO | MB_ICONQUESTION);
+			const int ret = MessageBox(msg, _T("文件已修改"), MB_YESNO | MB_ICONQUESTION);
 			if (ret == IDYES)
 			{
 				if (std::find(m_documents.begin(), m_documents.end(), pDoc) != m_documents.end())
@@ -11164,7 +8538,7 @@ void CXiaoGongPDFDlg::ReloadDocument(CPDFDocument* pDoc)
 		return;
 
 	int docIndex = -1;
-	for (int i = 0; i < (int)m_documents.size(); ++i)
+	for (int i = 0; i < static_cast<int>(m_documents.size()); ++i)
 	{
 		if (m_documents[i] == pDoc)
 		{
@@ -11183,40 +8557,37 @@ void CXiaoGongPDFDlg::ReloadDocument(CPDFDocument* pDoc)
 	if (isActive)
 	{
 		FinishInlineTextAnnot(true);
-		SaveDialogStateToDocument(pDoc);
+		pDoc->SetPanOffset(CPoint(pDoc->GetHorizontalScrollPosition(), 0));
+		pDoc->SaveCurrentPageZoomState();
 		ClearSelection();
 		CancelAreaCaptureMode(false);
 		InvalidateLinkCache();
 		m_pdfView.SetDisplayBitmap(NULL);
 		SafeDeleteBitmap(m_hContinuousViewBitmap);
 		CleanupBitmap();
-		m_pageYPositions.clear();
-		m_pageHeights.clear();
-		m_pageRowTops.clear();
-		m_pageRowHeights.clear();
-		m_doc = nullptr;
+		m_layoutEngine.Clear();
 	}
 
-	// 保存阅读状态
 	int savedPage = pDoc->GetCurrentPage();
-	ZoomMode savedZoomMode = pDoc->GetZoomMode();
-	float savedCustomZoom = pDoc->GetCustomZoom();
-	float savedUniformScale = pDoc->GetUniformScale();
-	int savedScroll = pDoc->GetScrollPosition();
-	CPoint savedPan = pDoc->GetPanOffset();
-	PageLayoutMode savedLayoutMode = pDoc->GetLayoutMode();
-	std::map<int, int> savedRotations = pDoc->GetPageRotations();
+	const ZoomMode savedZoomMode = pDoc->GetZoomMode();
+	const float savedCustomZoom = pDoc->GetCustomZoom();
+	const float savedUniformScale = pDoc->GetUniformScale();
+	const int savedScroll = pDoc->GetScrollPosition();
+	const int savedScrollH = pDoc->GetHorizontalScrollPosition();
+	const CPoint savedPan = pDoc->GetPanOffset();
+	const PageLayoutMode savedLayoutMode = pDoc->GetLayoutMode();
+	const std::map<int, int> savedRotations = pDoc->GetPageRotations();
 
-	CString filePath = pDoc->GetFilePath();
+	const CString filePath = pDoc->GetFilePath();
 	std::vector<char> password = pDoc->GetPassword();
 	const char* pwd = password.empty() ? nullptr : password.data();
 
-	int utf8Len = WideCharToMultiByte(CP_UTF8, 0, filePath, -1, NULL, 0, NULL, NULL);
-	std::vector<char> utf8Path(max(1, utf8Len), 0);
+	const int utf8Len = WideCharToMultiByte(CP_UTF8, 0, filePath, -1, NULL, 0, NULL, NULL);
+	std::vector<char> utf8Path(static_cast<size_t>(max(1, utf8Len)), 0);
 	WideCharToMultiByte(CP_UTF8, 0, filePath, -1, utf8Path.data(), utf8Len, NULL, NULL);
 
 	pDoc->CloseDocument();
-	PDFOpenResult result = pDoc->OpenDocument(utf8Path.data(), pwd);
+	const PDFOpenResult result = pDoc->OpenDocument(utf8Path.data(), pwd);
 	if (!password.empty())
 		SecureZeroMemory(password.data(), password.size());
 
@@ -11231,22 +8602,18 @@ void CXiaoGongPDFDlg::ReloadDocument(CPDFDocument* pDoc)
 		return;
 	}
 
-	// 恢复阅读状态
-	int totalPages = pDoc->GetTotalPages();
-	if (savedPage >= totalPages)
-		savedPage = totalPages - 1;
-	if (savedPage < 0)
-		savedPage = 0;
+	const int totalPages = pDoc->GetTotalPages();
+	savedPage = max(0, min(savedPage, max(0, totalPages - 1)));
 
 	pDoc->SetCurrentPage(savedPage);
 	pDoc->RestoreReadingZoom(savedZoomMode, savedCustomZoom, savedUniformScale);
 	pDoc->SetScrollPosition(savedScroll);
+	pDoc->SetHorizontalScrollPosition(savedScrollH);
 	pDoc->SetPanOffset(savedPan);
 	pDoc->SetLayoutMode(savedLayoutMode);
-	pDoc->SetSearchMatches(std::vector<SearchMatch>());
-	pDoc->SetCurrentMatchIndex(-1);
+	pDoc->ClearSearchState();
 
-	for (auto& pair : savedRotations)
+	for (const auto& pair : savedRotations)
 	{
 		if (pair.first >= 0 && pair.first < totalPages)
 			pDoc->SetPageRotation(pair.first, pair.second);
@@ -11254,13 +8621,17 @@ void CXiaoGongPDFDlg::ReloadDocument(CPDFDocument* pDoc)
 
 	if (isActive)
 	{
-		LoadDialogStateFromDocument(pDoc);
 		UpdateDocumentDirtyTitle();
 		ClearSearchResults();
-		if (m_uniformScale > 0.0f)
-			CalculatePagePositions(m_zoomMode == ZOOM_FIT_WIDTH || m_zoomMode == ZOOM_FIT_PAGE);
+		if (pDoc->GetUniformScale() > 0.0f)
+		{
+			CalculatePagePositions(
+				savedZoomMode == ZOOM_FIT_WIDTH || savedZoomMode == ZOOM_FIT_PAGE);
+		}
 		else
+		{
 			CalculatePagePositions(true);
+		}
 		UpdateScrollBar();
 		RenderVisiblePages();
 
@@ -11270,24 +8641,28 @@ void CXiaoGongPDFDlg::ReloadDocument(CPDFDocument* pDoc)
 		UpdateZoomStatus();
 		UpdateStatusBar();
 	}
+	else
+	{
+		pDoc->TrimInactiveCaches(true);
+	}
 }
 
 // ============================================================================
-// 文档属性面板、单双页排版切换、轻量级 PDF 批注与原文件保存
+// 文档属性、页面排版、PDF 批注（内联控制器委托）与原文件保存实现
 // ============================================================================
 
 void CXiaoGongPDFDlg::OnMenuDocProperties()
 {
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!m_doc || !pDoc || m_totalPages <= 0)
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		MessageBox(_T("请先打开 PDF 文档"), _T("提示"), MB_OK | MB_ICONINFORMATION);
 		return;
 	}
 
-	SaveDialogStateToDocument(pDoc);
 	ScopedFileWatchSuspend suspendWatch(this);
-	CPDFPropertiesDialog dlg(pDoc, max(0, min(m_currentPage, m_totalPages - 1)), &m_renderLock, this);
+	const int curPage = max(0, min(pDoc->GetCurrentPage(), pDoc->GetTotalPages() - 1));
+	CPDFPropertiesDialog dlg(pDoc, curPage, &m_renderLock, this);
 	dlg.DoModal();
 }
 
@@ -11300,10 +8675,11 @@ void CXiaoGongPDFDlg::OnMenuPageLayout(UINT nID)
 
 void CXiaoGongPDFDlg::OnBtnPageLayout()
 {
-	if (!m_doc || m_totalPages <= 0)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 		return;
 
-	const PageLayoutMode nextMode = (m_layoutMode == LAYOUT_TWO_PAGE_SPREAD) ?
+	const PageLayoutMode nextMode = (pDoc->GetLayoutMode() == LAYOUT_TWO_PAGE_SPREAD) ?
 		LAYOUT_SINGLE_CONTINUOUS : LAYOUT_TWO_PAGE_SPREAD;
 	ApplyPageLayoutMode(nextMode);
 }
@@ -11314,8 +8690,10 @@ void CXiaoGongPDFDlg::OnBtnAnnotate()
 	if (!menu.CreatePopupMenu())
 		return;
 
-	const UINT docFlag = (m_doc && m_totalPages > 0) ? 0 : MF_GRAYED;
-	const UINT selFlag = (m_doc && m_hasSelection && !m_selectionQuads.empty()) ? 0 : MF_GRAYED;
+	const CPDFDocument* pDoc = GetActiveDocument();
+	const bool hasDoc = (pDoc != nullptr && pDoc->IsOpen() && pDoc->GetTotalPages() > 0);
+	const UINT docFlag = hasDoc ? 0 : MF_GRAYED;
+	const UINT selFlag = (hasDoc && m_hasSelection && !m_selectionQuads.empty()) ? 0 : MF_GRAYED;
 	menu.AppendMenu(MF_STRING | selFlag, ID_MENU_ANNOT_HIGHLIGHT, _T("高亮选中文本\tCtrl+H"));
 	menu.AppendMenu(MF_STRING | selFlag, ID_MENU_ANNOT_UNDERLINE, _T("下划线选中文本\tCtrl+U"));
 	menu.AppendMenu(MF_STRING | selFlag, ID_MENU_ANNOT_STRIKEOUT, _T("删除线选中文本"));
@@ -11338,13 +8716,13 @@ void CXiaoGongPDFDlg::ApplySelectionMarkupAnnotation(
 	enum pdf_annot_type annotType, COLORREF color, LPCTSTR actionName)
 {
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!m_doc || !pDoc || m_totalPages <= 0)
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		SetStatusBarMessage(_T("请先打开 PDF 文档"));
 		return;
 	}
 	if (!m_hasSelection || m_selectionQuads.empty() ||
-		m_selPageNumber < 0 || m_selPageNumber >= m_totalPages)
+		m_selPageNumber < 0 || m_selPageNumber >= pDoc->GetTotalPages())
 	{
 		CString msg;
 		msg.Format(_T("请先在页面上用鼠标拖动选中文本，再执行“%s”"), actionName);
@@ -11401,15 +8779,15 @@ void CXiaoGongPDFDlg::PromptAddTextNoteAt(int pageNumber, float fitzX, float fit
 void CXiaoGongPDFDlg::OnMenuAnnotTextNote()
 {
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!m_doc || !pDoc || m_totalPages <= 0)
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		MessageBox(_T("请先打开 PDF 文档"), _T("提示"), MB_OK | MB_ICONINFORMATION);
 		return;
 	}
 
-	// 若当前选中了文本，默认锚定在选区首行左上方；否则默认放置在当前页可视区域居中偏上位置
+	const int totalPages = pDoc->GetTotalPages();
 	if (m_hasSelection && !m_selectionQuads.empty() &&
-		m_selPageNumber >= 0 && m_selPageNumber < m_totalPages)
+		m_selPageNumber >= 0 && m_selPageNumber < totalPages)
 	{
 		const fz_quad& q = m_selectionQuads.front();
 		const int selPage = m_selPageNumber;
@@ -11418,12 +8796,13 @@ void CXiaoGongPDFDlg::OnMenuAnnotTextNote()
 		return;
 	}
 
-	int targetPage = max(0, min(m_currentPage, m_totalPages - 1));
+	int targetPage = max(0, min(pDoc->GetCurrentPage(), totalPages - 1));
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
-	CPoint defaultViewPt(max(80, viewRect.Width() * 2 / 5), max(80, viewRect.Height() / 3));
+	const int minInset = DpiScalePx(80);
+	CPoint defaultViewPt(max(minInset, viewRect.Width() * 2 / 5), max(minInset, viewRect.Height() / 3));
 	const int pageAtPt = GetPageAtViewPoint(defaultViewPt, true);
-	if (pageAtPt >= 0 && pageAtPt < m_totalPages)
+	if (pageAtPt >= 0 && pageAtPt < totalPages)
 		targetPage = pageAtPt;
 
 	float fitzX = 72.0f;
@@ -11442,1258 +8821,46 @@ void CXiaoGongPDFDlg::OnMenuAnnotTextNote()
 
 void CXiaoGongPDFDlg::OnEnChangeInlineAnnotEdit()
 {
-	if (!m_inlineAnnot.active)
-		return;
-	m_inlineAnnot.justCreatedFromMenu = false;
-	m_inlineAnnot.caretVisible = true;
-	InvalidateSelection();
+	m_inlineAnnotCtrl.OnEditChanged();
 }
 
 void CXiaoGongPDFDlg::StartInlineTextAnnotAt(int pageNumber, float fitzX, float fitzY,
 	const CString& initialText, bool fromToolbarMenu)
 {
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!m_doc || !pDoc || pageNumber < 0 || pageNumber >= m_totalPages)
+	if (!pDoc || !pDoc->IsOpen() || pageNumber < 0 || pageNumber >= pDoc->GetTotalPages())
 		return;
-
-	if (m_inlineAnnot.active)
-		FinishInlineTextAnnot(false);
 
 	CancelAreaCaptureMode(false);
 	ClearSelection();
-
-	fz_rect bounds = {};
-	if (!TryGetPageBaseBounds(pageNumber, bounds))
-		return;
-
-	const int rot = GetPageRotation(pageNumber);
-	const float origW = bounds.x1 - bounds.x0;
-	const float origH = bounds.y1 - bounds.y0;
-	const float effW = max(60.0f, (rot == 90 || rot == 270) ? origH : origW);
-	const float effH = max(60.0f, (rot == 90 || rot == 270) ? origW : origH);
-
-	const QuadPointF rotPt = TransformPdfPointToBitmap(fitzX, fitzY, bounds, rot, 1.0f);
-
-	m_inlineAnnot = InlineTextAnnotState{};
-	m_inlineAnnot.active = true;
-	m_inlineAnnot.pageNumber = pageNumber;
-	m_inlineAnnot.existingAnnotIndex = -1;
-	m_inlineAnnot.color = m_defaultAnnotTextColor;
-	m_inlineAnnot.fontSizePt = m_defaultAnnotFontSizePt;
-	m_inlineAnnot.charSpacingPt = m_defaultAnnotCharSpacingPt;
-	m_inlineAnnot.widthPt = min(effW - 8.0f, max(125.0f, m_inlineAnnot.fontSizePt * 9.5f));
-	m_inlineAnnot.userResizedWidth = false;
-	m_inlineAnnot.localXPt = max(4.0f, min(rotPt.x, max(4.0f, effW - m_inlineAnnot.widthPt - 4.0f)));
-	m_inlineAnnot.localYPt = max(4.0f, min(rotPt.y, max(4.0f, effH - m_inlineAnnot.fontSizePt * 2.0f - 4.0f)));
-	m_inlineAnnot.justCreatedFromMenu = fromToolbarMenu;
-	m_inlineAnnot.caretVisible = true;
-
-	if (m_inlineAnnotEdit.GetSafeHwnd())
-	{
-		m_inlineAnnotEdit.SetWindowText(initialText);
-		m_inlineAnnotEdit.ShowWindow(SW_SHOWNOACTIVATE);
-		m_inlineAnnotEdit.SetFocus();
-		const int len = initialText.GetLength();
-		m_inlineAnnotEdit.SetSel(len, len);
-	}
-
-	SetTimer(TIMER_ID_ANNOT_CARET, 530, nullptr);
-	SetStatusBarMessage(_T("文字批注编辑中：直接输入文字，拖左侧蓝条移动，拖右侧圆点调宽，点 ✕ 或按 Esc 完成"));
-	InvalidateSelection();
+	m_inlineAnnotCtrl.StartAt(pageNumber, fitzX, fitzY, initialText, fromToolbarMenu, m_layoutEngine);
 }
 
 void CXiaoGongPDFDlg::StartInlineTextAnnotFromExisting(int pageNumber, const PageAnnotHitInfo& hitInfo)
 {
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!m_doc || !pDoc || pageNumber < 0 || pageNumber >= m_totalPages ||
-		hitInfo.annotIndex < 0 || hitInfo.type != PDF_ANNOT_FREE_TEXT)
-	{
+	if (!pDoc || !pDoc->IsOpen() || pageNumber < 0 || pageNumber >= pDoc->GetTotalPages())
 		return;
-	}
-
-	if (m_inlineAnnot.active)
-		FinishInlineTextAnnot(false);
 
 	CancelAreaCaptureMode(false);
 	ClearSelection();
-
-	fz_rect bounds = {};
-	if (!TryGetPageBaseBounds(pageNumber, bounds))
-		return;
-
-	const int rot = GetPageRotation(pageNumber);
-	const fz_quad annotQuad = fz_quad_from_rect(hitInfo.fitzBounds);
-	const QuadPointF pts[4] = {
-		TransformPdfPointToBitmap(annotQuad.ul.x, annotQuad.ul.y, bounds, rot, 1.0f),
-		TransformPdfPointToBitmap(annotQuad.ur.x, annotQuad.ur.y, bounds, rot, 1.0f),
-		TransformPdfPointToBitmap(annotQuad.ll.x, annotQuad.ll.y, bounds, rot, 1.0f),
-		TransformPdfPointToBitmap(annotQuad.lr.x, annotQuad.lr.y, bounds, rot, 1.0f)
-	};
-	float minX = pts[0].x, maxX = pts[0].x;
-	float minY = pts[0].y, maxY = pts[0].y;
-	for (int i = 1; i < 4; ++i)
-	{
-		minX = min(minX, pts[i].x);
-		maxX = max(maxX, pts[i].x);
-		minY = min(minY, pts[i].y);
-		maxY = max(maxY, pts[i].y);
-	}
-
-	{
-		CSingleLock lock(&m_renderLock, TRUE);
-		SetPageAnnotationEditingHidden(pDoc, pageNumber, hitInfo.annotIndex, true);
-	}
-	RenderVisiblePages();
-
-	m_inlineAnnot = InlineTextAnnotState{};
-	m_inlineAnnot.active = true;
-	m_inlineAnnot.pageNumber = pageNumber;
-	m_inlineAnnot.existingAnnotIndex = hitInfo.annotIndex;
-	m_inlineAnnot.color = hitInfo.textColor;
-	m_inlineAnnot.fontSizePt = hitInfo.fontSizePt;
-	m_inlineAnnot.charSpacingPt = hitInfo.charSpacingPt;
-	m_inlineAnnot.localXPt = max(1.0f, minX);
-	m_inlineAnnot.localYPt = max(1.0f, minY);
-	m_inlineAnnot.widthPt = max(56.0f, maxX - minX);
-	m_inlineAnnot.userResizedWidth = true;
-	m_inlineAnnot.caretVisible = true;
-
-	m_defaultAnnotTextColor = m_inlineAnnot.color;
-	m_defaultAnnotFontSizePt = m_inlineAnnot.fontSizePt;
-	m_defaultAnnotCharSpacingPt = m_inlineAnnot.charSpacingPt;
-
-	if (m_inlineAnnotEdit.GetSafeHwnd())
-	{
-		m_inlineAnnotEdit.SetWindowText(hitInfo.contents);
-		m_inlineAnnotEdit.ShowWindow(SW_SHOWNOACTIVATE);
-		m_inlineAnnotEdit.SetFocus();
-		const int len = hitInfo.contents.GetLength();
-		m_inlineAnnotEdit.SetSel(len, len);
-	}
-
-	SetTimer(TIMER_ID_ANNOT_CARET, 530, nullptr);
-	SetStatusBarMessage(_T("编辑文字批注：可移动位置、修改文字/颜色/字号/文字间距、删除或点 ✕ 完成退出"));
-	InvalidateSelection();
+	m_inlineAnnotCtrl.StartFromExisting(pageNumber, hitInfo);
 }
 
 void CXiaoGongPDFDlg::FinishInlineTextAnnot(bool discard)
 {
-	if (!m_inlineAnnot.active)
-		return;
-
-	const InlineTextAnnotState st = m_inlineAnnot;
-	m_inlineAnnot = InlineTextAnnotState{};
-	KillTimer(TIMER_ID_ANNOT_CARET);
-
-	CString finalText;
-	if (m_inlineAnnotEdit.GetSafeHwnd())
-	{
-		m_inlineAnnotEdit.GetWindowText(finalText);
-		m_inlineAnnotEdit.SetWindowText(_T(""));
-		m_inlineAnnotEdit.ShowWindow(SW_HIDE);
-	}
-	if (GetSafeHwnd() && !IsEditControlFocused())
-		SetFocus();
-
-	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc || !pDoc->IsOpen() || st.pageNumber < 0 || st.pageNumber >= pDoc->GetTotalPages())
-	{
-		InvalidateSelection();
-		return;
-	}
-
-	CString trimmed = finalText;
-	trimmed.Trim();
-
-	if (discard)
-	{
-		if (st.existingAnnotIndex >= 0)
-		{
-			CSingleLock lock(&m_renderLock, TRUE);
-			SetPageAnnotationEditingHidden(pDoc, st.pageNumber, st.existingAnnotIndex, false);
-		}
-		if (m_doc && m_pdfView.GetSafeHwnd())
-			RenderVisiblePages();
-		return;
-	}
-
-	if (trimmed.IsEmpty())
-	{
-		if (st.existingAnnotIndex >= 0)
-		{
-			CSingleLock lock(&m_renderLock, TRUE);
-			DeletePageAnnotationAt(pDoc, st.pageNumber, st.existingAnnotIndex);
-			lock.Unlock();
-			UpdateDocumentDirtyTitle();
-			m_thumbnailListWnd.NotifyPageInvalidated(st.pageNumber);
-			RenderVisiblePages();
-			RefreshAnnotationsSidebar();
-			SetStatusBarMessage(_T("文字为空，已移除该文字批注（按 Ctrl+S 保存写回原 PDF）"));
-		}
-		else
-		{
-			UpdateStatusBar();
-			InvalidateSelection();
-		}
-		return;
-	}
-
-	fz_rect bounds = {};
-	if (!pDoc->GetPageBaseBounds(st.pageNumber, bounds) && !TryGetPageBaseBounds(st.pageNumber, bounds))
-	{
-		if (st.existingAnnotIndex >= 0)
-		{
-			CSingleLock lock(&m_renderLock, TRUE);
-			SetPageAnnotationEditingHidden(pDoc, st.pageNumber, st.existingAnnotIndex, false);
-		}
-		RenderVisiblePages();
-		return;
-	}
-
-	const int rot = GetPageRotation(st.pageNumber);
-	const float origW = bounds.x1 - bounds.x0;
-	const float origH = bounds.y1 - bounds.y0;
-	const float effW = max(20.0f, (rot == 90 || rot == 270) ? origH : origW);
-	const float effH = max(20.0f, (rot == 90 || rot == 270) ? origW : origH);
-
-	float targetWidthPt = st.widthPt;
-	if (!st.userResizedWidth && !finalText.IsEmpty())
-	{
-		const int firstBreak = finalText.FindOneOf(_T("\r\n"));
-		const CString firstPara = (firstBreak >= 0) ? finalText.Left(firstBreak) : finalText;
-		const float paraWidthPt = MeasureFreeTextSpanPt(
-			firstPara, firstPara.GetLength(), st.fontSizePt, st.charSpacingPt) + 18.0f;
-		const float autoMaxW = min(300.0f, max(80.0f, effW - st.localXPt - 4.0f));
-		if (paraWidthPt > targetWidthPt)
-			targetWidthPt = min(autoMaxW, paraWidthPt);
-	}
-
-	std::vector<FreeTextVisualLine> wrappedLines;
-	LayoutFreeTextVisualLines(nullptr, nullptr, 1.0f, finalText, st.fontSizePt, st.charSpacingPt,
-		max(20.0f, targetWidthPt - 8.0f), wrappedLines);
-
-	float maxLineW = 0.0f;
-	for (const auto& ln : wrappedLines)
-	{
-		if (!ln.text.IsEmpty())
-		{
-			maxLineW = max(maxLineW, MeasureFreeTextSpanPt(
-				ln.text, ln.text.GetLength(), st.fontSizePt, st.charSpacingPt));
-		}
-	}
-
-	const float boxW = max(32.0f, min(effW - 4.0f, max(targetWidthPt, maxLineW + 8.0f)));
-	const float boxH = max(st.fontSizePt * 1.45f + 6.0f,
-		min(effH - 4.0f,
-			static_cast<float>(wrappedLines.size()) * st.fontSizePt * 1.32f +
-			st.fontSizePt * 0.16f + 6.0f));
-	const float localXPt = max(2.0f, min(st.localXPt, max(2.0f, effW - boxW - 2.0f)));
-	const float localYPt = max(2.0f, min(st.localYPt, max(2.0f, effH - boxH - 2.0f)));
-
-	auto rotPtToFitz = [&](float rx, float ry, float& outFx, float& outFy)
-	{
-		switch ((rot % 360 + 360) % 360)
-		{
-		case 90:
-			outFx = bounds.x0 + ry;
-			outFy = bounds.y0 + origH - rx;
-			break;
-		case 180:
-			outFx = bounds.x0 + origW - rx;
-			outFy = bounds.y0 + origH - ry;
-			break;
-		case 270:
-			outFx = bounds.x0 + origW - ry;
-			outFy = bounds.y0 + rx;
-			break;
-		default:
-			outFx = bounds.x0 + rx;
-			outFy = bounds.y0 + ry;
-			break;
-		}
-	};
-
-	float fx[4] = {}, fy[4] = {};
-	rotPtToFitz(localXPt, localYPt, fx[0], fy[0]);
-	rotPtToFitz(localXPt + boxW, localYPt, fx[1], fy[1]);
-	rotPtToFitz(localXPt, localYPt + boxH, fx[2], fy[2]);
-	rotPtToFitz(localXPt + boxW, localYPt + boxH, fx[3], fy[3]);
-
-	float minFx = fx[0], maxFx = fx[0], minFy = fy[0], maxFy = fy[0];
-	for (int i = 1; i < 4; ++i)
-	{
-		minFx = min(minFx, fx[i]);
-		maxFx = max(maxFx, fx[i]);
-		minFy = min(minFy, fy[i]);
-		maxFy = max(maxFy, fy[i]);
-	}
-	const fz_rect fitzRect = fz_make_rect(
-		max(bounds.x0, minFx), max(bounds.y0, minFy),
-		min(bounds.x1, maxFx), min(bounds.y1, maxFy));
-
-	bool ok = false;
-	{
-		CSingleLock lock(&m_renderLock, TRUE);
-		ok = UpsertFreeTextAnnotation(pDoc, st.pageNumber, st.existingAnnotIndex, fitzRect,
-			finalText, st.color, st.fontSizePt, st.charSpacingPt);
-		if (!ok && st.existingAnnotIndex >= 0)
-			SetPageAnnotationEditingHidden(pDoc, st.pageNumber, st.existingAnnotIndex, false);
-	}
-
-	if (ok)
-	{
-		UpdateDocumentDirtyTitle();
-		m_thumbnailListWnd.NotifyPageInvalidated(st.pageNumber);
-		RenderVisiblePages();
-		RefreshAnnotationsSidebar();
-		SetStatusBarMessage(_T("已保存文字批注到页面（点击文字可再次移动或修改，按 Ctrl+S 写回原 PDF）"));
-	}
-	else
-	{
-		RenderVisiblePages();
-		MessageBox(_T("无法在当前文档中写入文字批注，请确认该文件为可编辑的 PDF 格式。"),
-			_T("批注失败"), MB_OK | MB_ICONWARNING);
-	}
+	m_inlineAnnotCtrl.Finish(discard);
 }
 
 void CXiaoGongPDFDlg::DeleteActiveInlineTextAnnot()
 {
-	if (!m_inlineAnnot.active)
-		return;
-
-	const int pageNum = m_inlineAnnot.pageNumber;
-	const int existingIdx = m_inlineAnnot.existingAnnotIndex;
-	m_inlineAnnot = InlineTextAnnotState{};
-	KillTimer(TIMER_ID_ANNOT_CARET);
-
-	if (m_inlineAnnotEdit.GetSafeHwnd())
-	{
-		m_inlineAnnotEdit.SetWindowText(_T(""));
-		m_inlineAnnotEdit.ShowWindow(SW_HIDE);
-	}
-	if (GetSafeHwnd())
-		SetFocus();
-
-	CPDFDocument* pDoc = GetActiveDocument();
-	if (pDoc && pDoc->IsOpen() && existingIdx >= 0 && pageNum >= 0 && pageNum < pDoc->GetTotalPages())
-	{
-		bool deleted = false;
-		{
-			CSingleLock lock(&m_renderLock, TRUE);
-			deleted = DeletePageAnnotationAt(pDoc, pageNum, existingIdx);
-		}
-		if (deleted)
-		{
-			UpdateDocumentDirtyTitle();
-			m_thumbnailListWnd.NotifyPageInvalidated(pageNum);
-			RenderVisiblePages();
-			RefreshAnnotationsSidebar();
-			SetStatusBarMessage(_T("已删除文字批注（按 Ctrl+S 保存写回原 PDF）"));
-			return;
-		}
-	}
-
-	UpdateStatusBar();
-	InvalidateSelection();
-}
-
-bool CXiaoGongPDFDlg::HitTestInlineAnnotMoveBorder(CPoint viewPt) const
-{
-	if (!IsInlineTextAnnotVisible() || m_inlineAnnot.boxViewRect.IsRectEmpty())
-		return false;
-
-	CRect outer = m_inlineAnnot.boxViewRect;
-	outer.InflateRect(3, 3);
-	if (!outer.PtInRect(viewPt))
-		return false;
-
-	CRect resizeHit = m_inlineAnnot.resizeHandleViewRect;
-	if (!resizeHit.IsRectEmpty())
-	{
-		resizeHit.InflateRect(5, 5);
-		if (resizeHit.PtInRect(viewPt))
-			return false;
-	}
-
-	CRect inner = m_inlineAnnot.boxViewRect;
-	inner.DeflateRect(4, 4);
-	return !inner.PtInRect(viewPt);
-}
-
-int CXiaoGongPDFDlg::HitTestInlineAnnotToolbar(CPoint viewPt) const
-{
-	if (!IsInlineTextAnnotVisible())
-		return INLINE_ANNOT_BTN_NONE;
-	for (int i = 0; i < INLINE_ANNOT_BTN_COUNT; ++i)
-	{
-		if (!m_inlineAnnot.toolbarBtnRects[i].IsRectEmpty() &&
-			m_inlineAnnot.toolbarBtnRects[i].PtInRect(viewPt))
-		{
-			return i;
-		}
-	}
-	return INLINE_ANNOT_BTN_NONE;
-}
-
-int CXiaoGongPDFDlg::HitTestInlineAnnotColorSwatch(CPoint viewPt) const
-{
-	if (!IsInlineTextAnnotVisible() || !m_inlineAnnot.colorPopupOpen)
-		return -1;
-	for (int i = 0; i < INLINE_ANNOT_SWATCH_COUNT; ++i)
-	{
-		if (!m_inlineAnnot.colorSwatchRects[i].IsRectEmpty() &&
-			m_inlineAnnot.colorSwatchRects[i].PtInRect(viewPt))
-		{
-			return i;
-		}
-	}
-	return -1;
-}
-
-int CXiaoGongPDFDlg::HitTestInlineAnnotCharIndex(CPoint viewPt)
-{
-	if (!IsInlineTextAnnotVisible() || !m_inlineAnnotEdit.GetSafeHwnd())
-		return 0;
-
-	CString fullText;
-	m_inlineAnnotEdit.GetWindowText(fullText);
-	if (fullText.IsEmpty())
-		return 0;
-
-	fz_rect bounds = {};
-	float scale = 0.0f;
-	int offsetX = 0, offsetY = 0;
-	if (!GetSelectionPageTransform(m_inlineAnnot.pageNumber, bounds, scale, offsetX, offsetY) ||
-		scale <= 0.01f)
-	{
-		return fullText.GetLength();
-	}
-
-	CClientDC dc(&m_pdfView);
-	const int fontPx = max(8, static_cast<int>(std::round(m_inlineAnnot.fontSizePt * scale)));
-	CFont font;
-	font.CreateFont(-fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, 0,
-		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑"));
-
-	std::vector<FreeTextVisualLine> lines;
-	LayoutFreeTextVisualLines(dc.GetSafeHdc(), static_cast<HFONT>(font.GetSafeHandle()), scale,
-		fullText, m_inlineAnnot.fontSizePt, m_inlineAnnot.charSpacingPt,
-		max(20.0f, m_inlineAnnot.widthPt - 8.0f), lines);
-	if (lines.empty())
-		return 0;
-
-	const float padXPt = 4.0f;
-	const float padYPt = 3.0f;
-	const float lineStepPx = max(10.0f, m_inlineAnnot.fontSizePt * 1.32f * scale);
-	const int textTopPx = offsetY + static_cast<int>(std::round((m_inlineAnnot.localYPt + padYPt) * scale));
-	const int textLeftPx = offsetX + static_cast<int>(std::round((m_inlineAnnot.localXPt + padXPt) * scale));
-
-	int lineIdx = static_cast<int>(std::floor((viewPt.y - textTopPx) / lineStepPx));
-	lineIdx = max(0, min(static_cast<int>(lines.size()) - 1, lineIdx));
-
-	const FreeTextVisualLine& ln = lines[lineIdx];
-	const int relX = viewPt.x - textLeftPx;
-	if (relX <= 0 || ln.text.IsEmpty())
-		return ln.startChar;
-
-	HFONT hFont = static_cast<HFONT>(font.GetSafeHandle());
-	int bestOffset = ln.text.GetLength();
-	int prevW = 0;
-	for (int i = 1; i <= ln.text.GetLength(); ++i)
-	{
-		if (i < ln.text.GetLength() && ln.text[i - 1] >= 0xD800 && ln.text[i - 1] <= 0xDBFF)
-			continue;
-		const int w = MeasureTextWithCharSpacingPx(dc.GetSafeHdc(), hFont, ln.text, i,
-			m_inlineAnnot.fontSizePt, m_inlineAnnot.charSpacingPt, scale);
-		if (relX <= (prevW + w) / 2)
-		{
-			bestOffset = i - ((i >= 2 && ln.text[i - 2] >= 0xD800 && ln.text[i - 2] <= 0xDBFF) ? 2 : 1);
-			break;
-		}
-		prevW = w;
-	}
-	return ln.startChar + bestOffset;
-}
-
-bool CXiaoGongPDFDlg::HandleInlineAnnotKeyNav(UINT vk, bool shift)
-{
-	if (!IsInlineTextAnnotVisible() || !m_inlineAnnotEdit.GetSafeHwnd())
-		return false;
-
-	CString fullText;
-	m_inlineAnnotEdit.GetWindowText(fullText);
-	int selStart = 0, selEnd = 0;
-	m_inlineAnnotEdit.GetSel(selStart, selEnd);
-
-	fz_rect bounds = {};
-	float scale = 0.0f;
-	int offsetX = 0, offsetY = 0;
-	if (!GetSelectionPageTransform(m_inlineAnnot.pageNumber, bounds, scale, offsetX, offsetY) ||
-		scale <= 0.01f)
-	{
-		return false;
-	}
-
-	CClientDC dc(&m_pdfView);
-	const int fontPx = max(8, static_cast<int>(std::round(m_inlineAnnot.fontSizePt * scale)));
-	CFont font;
-	font.CreateFont(-fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, 0,
-		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑"));
-
-	HFONT hFont = static_cast<HFONT>(font.GetSafeHandle());
-
-	std::vector<FreeTextVisualLine> lines;
-	LayoutFreeTextVisualLines(dc.GetSafeHdc(), hFont, scale,
-		fullText, m_inlineAnnot.fontSizePt, m_inlineAnnot.charSpacingPt,
-		max(20.0f, m_inlineAnnot.widthPt - 8.0f), lines);
-	if (lines.empty())
-		return false;
-
-	int curLine = 0;
-	for (int i = 0; i < static_cast<int>(lines.size()); ++i)
-	{
-		if (selEnd >= lines[i].startChar && selEnd <= lines[i].endChar)
-		{
-			curLine = i;
-			const bool softWrappedNext = (i + 1 < static_cast<int>(lines.size())) &&
-				(lines[i + 1].startChar == lines[i].endChar) &&
-				(selEnd == lines[i].endChar);
-			if (!softWrappedNext)
-				break;
-		}
-	}
-
-	int newCaret = selEnd;
-	if (vk == VK_HOME)
-	{
-		newCaret = lines[curLine].startChar;
-	}
-	else if (vk == VK_END)
-	{
-		newCaret = lines[curLine].endChar;
-	}
-	else if (vk == VK_UP || vk == VK_DOWN)
-	{
-		const int targetLine = (vk == VK_UP) ? max(0, curLine - 1) :
-			min(static_cast<int>(lines.size()) - 1, curLine + 1);
-		if (targetLine == curLine)
-			return true;
-
-		const int colChars = max(0, min(lines[curLine].text.GetLength(), selEnd - lines[curLine].startChar));
-		const int curX = (colChars > 0) ? MeasureTextWithCharSpacingPx(
-			dc.GetSafeHdc(), hFont, lines[curLine].text, colChars,
-			m_inlineAnnot.fontSizePt, m_inlineAnnot.charSpacingPt, scale) : 0;
-
-		const FreeTextVisualLine& dst = lines[targetLine];
-		int bestOff = dst.text.GetLength();
-		int prevW = 0;
-		for (int i = 1; i <= dst.text.GetLength(); ++i)
-		{
-			if (i < dst.text.GetLength() && dst.text[i - 1] >= 0xD800 && dst.text[i - 1] <= 0xDBFF)
-				continue;
-			const int w = MeasureTextWithCharSpacingPx(dc.GetSafeHdc(), hFont, dst.text, i,
-				m_inlineAnnot.fontSizePt, m_inlineAnnot.charSpacingPt, scale);
-			if (curX <= (prevW + w) / 2)
-			{
-				bestOff = i - ((i >= 2 && dst.text[i - 2] >= 0xD800 && dst.text[i - 2] <= 0xDBFF) ? 2 : 1);
-				break;
-			}
-			prevW = w;
-		}
-		newCaret = dst.startChar + bestOff;
-	}
-	else
-	{
-		return false;
-	}
-
-	if (shift)
-		m_inlineAnnotEdit.SetSel(selStart, newCaret);
-	else
-		m_inlineAnnotEdit.SetSel(newCaret, newCaret);
-	return true;
+	m_inlineAnnotCtrl.DeleteActive();
 }
 
 void CXiaoGongPDFDlg::DrawInlineTextAnnotOverlay(CDC* pDC, const CRect& clientRect)
 {
-	m_inlineAnnot.boxViewRect.SetRectEmpty();
-	m_inlineAnnot.moveHandleViewRect.SetRectEmpty();
-	m_inlineAnnot.resizeHandleViewRect.SetRectEmpty();
-	m_inlineAnnot.toolbarViewRect.SetRectEmpty();
-	m_inlineAnnot.colorPopupViewRect.SetRectEmpty();
-	for (auto& rc : m_inlineAnnot.toolbarBtnRects)
-		rc.SetRectEmpty();
-	for (auto& rc : m_inlineAnnot.colorSwatchRects)
-		rc.SetRectEmpty();
-
-	if (!pDC || !IsInlineTextAnnotVisible() || clientRect.IsRectEmpty())
-		return;
-
-	fz_rect bounds = {};
-	float scale = 0.0f;
-	int offsetX = 0, offsetY = 0;
-	if (!GetSelectionPageTransform(m_inlineAnnot.pageNumber, bounds, scale, offsetX, offsetY) ||
-		scale <= 0.01f)
-	{
-		return;
-	}
-
-	const int rot = GetPageRotation(m_inlineAnnot.pageNumber);
-	const float origW = bounds.x1 - bounds.x0;
-	const float origH = bounds.y1 - bounds.y0;
-	const float effW = max(40.0f, (rot == 90 || rot == 270) ? origH : origW);
-
-	CString fullText;
-	int selStart = 0, selEnd = 0;
-	if (m_inlineAnnotEdit.GetSafeHwnd())
-	{
-		m_inlineAnnotEdit.GetWindowText(fullText);
-		m_inlineAnnotEdit.GetSel(selStart, selEnd);
-	}
-
-	const int fontPx = max(8, static_cast<int>(std::round(m_inlineAnnot.fontSizePt * scale)));
-	CFont textFont;
-	textFont.CreateFont(-fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, 0,
-		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑"));
-
-	const float padXPt = 4.0f;
-	const float padYPt = 3.0f;
-	HFONT hTextFont = static_cast<HFONT>(textFont.GetSafeHandle());
-
-	// 未手动拖拽宽度手柄时，单行输入（及增大文字间距时）自动适度向右延展至上限后再自动折行
-	if (!m_inlineAnnot.userResizedWidth && !fullText.IsEmpty())
-	{
-		int firstBreak = fullText.FindOneOf(_T("\r\n"));
-		CString firstPara = (firstBreak >= 0) ? fullText.Left(firstBreak) : fullText;
-		const float textW = MeasureFreeTextSpanPt(
-			firstPara, firstPara.GetLength(), m_inlineAnnot.fontSizePt, m_inlineAnnot.charSpacingPt) +
-			padXPt * 2.0f + 10.0f;
-		const float autoMaxW = min(300.0f, max(80.0f, effW - m_inlineAnnot.localXPt - 4.0f));
-		if (textW > m_inlineAnnot.widthPt)
-			m_inlineAnnot.widthPt = min(autoMaxW, textW);
-	}
-
-	std::vector<FreeTextVisualLine> lines;
-	LayoutFreeTextVisualLines(pDC->GetSafeHdc(), hTextFont, scale,
-		fullText, m_inlineAnnot.fontSizePt, m_inlineAnnot.charSpacingPt,
-		max(20.0f, m_inlineAnnot.widthPt - padXPt * 2.0f), lines);
-
-	const float lineStepPt = m_inlineAnnot.fontSizePt * 1.32f;
-	const float boxHeightPt = max(m_inlineAnnot.fontSizePt * 1.45f + padYPt * 2.0f,
-		static_cast<float>(lines.size()) * lineStepPt +
-		m_inlineAnnot.fontSizePt * 0.16f + padYPt * 2.0f);
-
-	const int boxLeft = offsetX + static_cast<int>(std::round(m_inlineAnnot.localXPt * scale));
-	const int boxTop = offsetY + static_cast<int>(std::round(m_inlineAnnot.localYPt * scale));
-	const int boxRight = boxLeft + max(44, static_cast<int>(std::round(m_inlineAnnot.widthPt * scale)));
-	const int boxBottom = boxTop + max(22, static_cast<int>(std::round(boxHeightPt * scale)));
-
-	CRect boxRect(boxLeft, boxTop, boxRight, boxBottom);
-	const int handleBarW = 12;
-	CRect handleRect(boxRect.left - handleBarW, boxRect.top, boxRect.left, boxRect.bottom);
-	const int resizeCenterY = (boxRect.top + boxRect.bottom) / 2;
-	CRect resizeRect(boxRect.right - 6, resizeCenterY - 6, boxRect.right + 6, resizeCenterY + 6);
-
-	CRect visTest;
-	CRect combinedBox = boxRect;
-	combinedBox.UnionRect(&combinedBox, &handleRect);
-	if (!visTest.IntersectRect(&combinedBox, &clientRect))
-		return;
-
-	m_inlineAnnot.boxViewRect = boxRect;
-	m_inlineAnnot.moveHandleViewRect = handleRect;
-	m_inlineAnnot.resizeHandleViewRect = resizeRect;
-
-	Gdiplus::Graphics graphics(pDC->GetSafeHdc());
-	graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-
-	auto fillRoundPath = [&](const Gdiplus::RectF& rf, float radius,
-		Gdiplus::Color fill, Gdiplus::Color border, float borderW)
-	{
-		if (rf.Width <= 1.0f || rf.Height <= 1.0f)
-			return;
-		const float r = max(0.5f, min(radius, min(rf.Width, rf.Height) * 0.5f));
-		const float d = r * 2.0f;
-		Gdiplus::GraphicsPath path;
-		path.AddArc(rf.X, rf.Y, d, d, 180.0f, 90.0f);
-		path.AddArc(rf.GetRight() - d, rf.Y, d, d, 270.0f, 90.0f);
-		path.AddArc(rf.GetRight() - d, rf.GetBottom() - d, d, d, 0.0f, 90.0f);
-		path.AddArc(rf.X, rf.GetBottom() - d, d, d, 90.0f, 90.0f);
-		path.CloseFigure();
-		if (fill.GetAlpha() > 0)
-		{
-			Gdiplus::SolidBrush b(fill);
-			graphics.FillPath(&b, &path);
-		}
-		if (borderW > 0.0f && border.GetAlpha() > 0)
-		{
-			Gdiplus::Pen p(border, borderW);
-			graphics.DrawPath(&p, &path);
-		}
-	};
-
-	// 1. 绘制蓝色虚线外框（对应 3.png 文本框样式，透明无填充）
-	const Gdiplus::Color edgeBlue(255, 0, 120, 212);
-	{
-		Gdiplus::Pen dashPen(edgeBlue, 1.5f);
-		const Gdiplus::REAL dashPattern[2] = { 4.0f, 3.0f };
-		dashPen.SetDashPattern(dashPattern, 2);
-		Gdiplus::RectF boxRf(
-			static_cast<Gdiplus::REAL>(boxRect.left) + 0.5f,
-			static_cast<Gdiplus::REAL>(boxRect.top) + 0.5f,
-			static_cast<Gdiplus::REAL>(max(1, boxRect.Width() - 1)),
-			static_cast<Gdiplus::REAL>(max(1, boxRect.Height() - 1)));
-		graphics.DrawRectangle(&dashPen, boxRf);
-	}
-
-	// 2. 绘制左侧蓝色拖拽手柄条及 2×3 白色抓握圆点（对应 3.png 左侧移动手柄）
-	{
-		const Gdiplus::Color gripColor = (m_inlineAnnot.draggingMove || m_inlineAnnot.hoverMoveHandle) ?
-			Gdiplus::Color(255, 0, 96, 176) : edgeBlue;
-		Gdiplus::GraphicsPath gripPath;
-		const float gx = static_cast<Gdiplus::REAL>(handleRect.left);
-		const float gy = static_cast<Gdiplus::REAL>(handleRect.top);
-		const float gw = static_cast<Gdiplus::REAL>(handleRect.Width());
-		const float gh = static_cast<Gdiplus::REAL>(max(8, handleRect.Height()));
-		const float gr = min(3.5f, gh * 0.25f);
-		gripPath.AddArc(gx, gy, gr * 2.0f, gr * 2.0f, 180.0f, 90.0f);
-		gripPath.AddLine(gx + gr, gy, gx + gw + 0.5f, gy);
-		gripPath.AddLine(gx + gw + 0.5f, gy, gx + gw + 0.5f, gy + gh);
-		gripPath.AddLine(gx + gw + 0.5f, gy + gh, gx + gr, gy + gh);
-		gripPath.AddArc(gx, gy + gh - gr * 2.0f, gr * 2.0f, gr * 2.0f, 90.0f, 90.0f);
-		gripPath.CloseFigure();
-		Gdiplus::SolidBrush gripBrush(gripColor);
-		graphics.FillPath(&gripBrush, &gripPath);
-
-		// 绘制 6 个白色抓握小圆点 (2 列 × 3 行)
-		Gdiplus::SolidBrush dotBrush(Gdiplus::Color(245, 255, 255, 255));
-		const float cxLeft = gx + gw * 0.5f - 2.0f;
-		const float cxRight = gx + gw * 0.5f + 2.0f;
-		const float cyMid = gy + gh * 0.5f;
-		for (int row = -1; row <= 1; ++row)
-		{
-			const float dy = cyMid + row * 4.2f;
-			graphics.FillEllipse(&dotBrush, cxLeft - 1.0f, dy - 1.0f, 2.0f, 2.0f);
-			graphics.FillEllipse(&dotBrush, cxRight - 1.0f, dy - 1.0f, 2.0f, 2.0f);
-		}
-	}
-
-	// 3. 绘制右侧居中白底蓝圈缩放手柄（对应 3.png 右侧圆形调节锚点）
-	{
-		Gdiplus::SolidBrush circleFill(
-			(m_inlineAnnot.draggingResizeW || m_inlineAnnot.hoverResizeHandle) ?
-			Gdiplus::Color(255, 224, 240, 255) : Gdiplus::Color(255, 255, 255, 255));
-		Gdiplus::Pen circlePen(edgeBlue, 2.0f);
-		const Gdiplus::RectF circleRf(
-			static_cast<Gdiplus::REAL>(boxRect.right) - 5.2f,
-			static_cast<Gdiplus::REAL>(resizeCenterY) - 5.2f,
-			10.4f, 10.4f);
-		graphics.FillEllipse(&circleFill, circleRf);
-		graphics.DrawEllipse(&circlePen, circleRf);
-	}
-
-	// 4. 绘制框内选区高亮、多行透明文字与闪烁输入光标
-	pDC->SetBkMode(TRANSPARENT);
-	CFont* pOldFont = pDC->SelectObject(&textFont);
-
-	const int textLeftPx = boxLeft + static_cast<int>(std::round(padXPt * scale));
-	const int textTopBasePx = boxTop + static_cast<int>(std::round(padYPt * scale));
-	const float lineStepPx = lineStepPt * scale;
-	const int glyphHeightPx = max(12, static_cast<int>(std::round(m_inlineAnnot.fontSizePt * 1.32f * scale)));
-
-	COLORREF drawTextColor = m_inlineAnnot.color;
-	if (m_readingMode == READING_NIGHT)
-	{
-		const int lum = (GetRValue(drawTextColor) * 299 +
-			GetGValue(drawTextColor) * 587 + GetBValue(drawTextColor) * 114) / 1000;
-		if (lum < 55)
-			drawTextColor = RGB(232, 236, 242);
-	}
-
-	const int minSel = min(selStart, selEnd);
-	const int maxSel = max(selStart, selEnd);
-	if (minSel < maxSel && !fullText.IsEmpty())
-	{
-		Gdiplus::SolidBrush selBrush(Gdiplus::Color(115, 51, 153, 255));
-		for (size_t i = 0; i < lines.size(); ++i)
-		{
-			const FreeTextVisualLine& ln = lines[i];
-			const int ovStart = max(minSel, ln.startChar);
-			const int ovEnd = min(maxSel, ln.endChar);
-			if (ovStart < ovEnd)
-			{
-				const int preLen = ovStart - ln.startChar;
-				const int selLen = ovEnd - ovStart;
-				const int x1 = textLeftPx + (preLen > 0 ? MeasureTextWithCharSpacingPx(
-					pDC->GetSafeHdc(), hTextFont, ln.text, preLen,
-					m_inlineAnnot.fontSizePt, m_inlineAnnot.charSpacingPt, scale) : 0);
-				const int x2 = textLeftPx + MeasureTextWithCharSpacingPx(
-					pDC->GetSafeHdc(), hTextFont, ln.text, preLen + selLen,
-					m_inlineAnnot.fontSizePt, m_inlineAnnot.charSpacingPt, scale);
-				const int y1 = textTopBasePx + static_cast<int>(std::round(i * lineStepPx));
-				graphics.FillRectangle(&selBrush, x1, y1, max(2, x2 - x1), glyphHeightPx);
-			}
-		}
-	}
-
-	const int savedDc = pDC->SaveDC();
-	pDC->IntersectClipRect(boxRect.left + 1, boxRect.top + 1, boxRect.right - 1, boxRect.bottom - 1);
-	pDC->SelectObject(&textFont);
-	pDC->SetBkMode(TRANSPARENT);
-	if (fullText.IsEmpty())
-	{
-		pDC->SetTextColor(m_readingMode == READING_NIGHT ? RGB(130, 140, 152) : RGB(158, 168, 180));
-		CRect phRect(textLeftPx, textTopBasePx, boxRect.right - 4, boxRect.bottom - 2);
-		pDC->DrawText(_T("输入文字..."), &phRect, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
-	}
-	else
-	{
-		pDC->SetTextColor(drawTextColor);
-		for (size_t i = 0; i < lines.size(); ++i)
-		{
-			if (lines[i].text.IsEmpty())
-				continue;
-			const int yPx = textTopBasePx + static_cast<int>(std::round(i * lineStepPx));
-			DrawTextWithCharSpacingPx(pDC->GetSafeHdc(), textLeftPx, yPx, lines[i].text,
-				m_inlineAnnot.fontSizePt, m_inlineAnnot.charSpacingPt, scale);
-		}
-	}
-	pDC->RestoreDC(savedDc);
-
-	// 计算当前光标所在视觉行与像素坐标，并同步中文输入法候选窗锚点
-	int caretLineIdx = 0;
-	for (int i = 0; i < static_cast<int>(lines.size()); ++i)
-	{
-		if (selEnd >= lines[i].startChar && selEnd <= lines[i].endChar)
-		{
-			caretLineIdx = i;
-			const bool softWrappedNext = (i + 1 < static_cast<int>(lines.size())) &&
-				(lines[i + 1].startChar == lines[i].endChar) &&
-				(selEnd == lines[i].endChar);
-			if (!softWrappedNext)
-				break;
-		}
-	}
-	const FreeTextVisualLine& caretLine = lines[caretLineIdx];
-	const int caretCharsInLine = max(0, min(caretLine.text.GetLength(), selEnd - caretLine.startChar));
-	const int caretViewX = textLeftPx + (caretCharsInLine > 0 ? MeasureTextWithCharSpacingPx(
-		pDC->GetSafeHdc(), hTextFont, caretLine.text, caretCharsInLine,
-		m_inlineAnnot.fontSizePt, m_inlineAnnot.charSpacingPt, scale) : 0);
-	const int caretViewY = textTopBasePx + static_cast<int>(std::round(caretLineIdx * lineStepPx));
-
-	if (m_inlineAnnotEdit.GetSafeHwnd())
-	{
-		CRect pdfViewInDlg;
-		m_pdfView.GetWindowRect(&pdfViewInDlg);
-		ScreenToClient(&pdfViewInDlg);
-		m_inlineAnnotEdit.SetWindowPos(nullptr,
-			pdfViewInDlg.left + boxRect.left,
-			pdfViewInDlg.top + boxRect.top,
-			max(20, boxRect.Width()),
-			max(20, boxRect.Height()),
-			SWP_NOZORDER | SWP_NOACTIVATE);
-		m_inlineAnnotEdit.SetCaretAnchorInEdit(
-			CPoint(max(0, caretViewX - boxRect.left), max(0, caretViewY - boxRect.top)),
-			glyphHeightPx);
-	}
-
-	if (m_inlineAnnot.caretVisible && m_inlineAnnotEdit.GetSafeHwnd() &&
-		::GetFocus() == m_inlineAnnotEdit.GetSafeHwnd())
-	{
-		Gdiplus::SolidBrush caretBrush(Gdiplus::Color(245,
-			GetRValue(drawTextColor), GetGValue(drawTextColor), GetBValue(drawTextColor)));
-		graphics.FillRectangle(&caretBrush, caretViewX, caretViewY + 1, 2, max(10, glyphHeightPx - 2));
-	}
-
-	// 5. 绘制顶部白色圆角悬浮工具栏（字体颜色 | 字号增大/减小 | 文字间距增大/减小 | 删除 | 退出）
-	const bool darkUi = (m_readingMode == READING_NIGHT);
-	const int barH = 38;
-	const int barPadX = 6;
-	const int btnH = 28;
-	const int btnWidths[INLINE_ANNOT_BTN_COUNT] = { 42, 32, 32, 32, 32, 32, 32 };
-	const int divSpace = 9; // 两侧间距 + 1px 分隔竖线
-	int barW = barPadX * 2;
-	for (int w : btnWidths)
-		barW += w;
-	barW += divSpace * 2 + 2 * 4; // 与 3.png 一致：颜色组 | 字号与字距四按钮组 | 删除与退出组
-
-	int barX = handleRect.left;
-	barX = max(clientRect.left + 8, min(barX, clientRect.right - barW - 8));
-	int barY = boxRect.top - barH - 10;
-	bool toolbarPlacedBelow = false;
-	if (barY < clientRect.top + 8)
-	{
-		barY = boxRect.bottom + 10;
-		toolbarPlacedBelow = true;
-	}
-	barY = max(clientRect.top + 6, min(barY, clientRect.bottom - barH - 6));
-
-	CRect barRect(barX, barY, barX + barW, barY + barH);
-	m_inlineAnnot.toolbarViewRect = barRect;
-
-	// 多层柔和投影与白色卡片底板（还原 3.png 悬浮工具条质感）
-	for (int s = 3; s >= 1; --s)
-	{
-		Gdiplus::RectF shRf(
-			static_cast<Gdiplus::REAL>(barRect.left - s),
-			static_cast<Gdiplus::REAL>(barRect.top - s + 2),
-			static_cast<Gdiplus::REAL>(barRect.Width() + s * 2),
-			static_cast<Gdiplus::REAL>(barRect.Height() + s * 2));
-		fillRoundPath(shRf, 6.0f + s, Gdiplus::Color(darkUi ? 28 : 14, 15, 23, 42),
-			Gdiplus::Color(0, 0, 0, 0), 0.0f);
-	}
-	fillRoundPath(
-		Gdiplus::RectF(static_cast<Gdiplus::REAL>(barRect.left) + 0.5f,
-			static_cast<Gdiplus::REAL>(barRect.top) + 0.5f,
-			static_cast<Gdiplus::REAL>(barRect.Width() - 1),
-			static_cast<Gdiplus::REAL>(barRect.Height() - 1)),
-		6.0f,
-		darkUi ? Gdiplus::Color(250, 42, 46, 52) : Gdiplus::Color(252, 255, 255, 255),
-		darkUi ? Gdiplus::Color(255, 72, 79, 88) : Gdiplus::Color(255, 222, 227, 235),
-		1.0f);
-
-	const Gdiplus::Color divColor = darkUi ?
-		Gdiplus::Color(255, 68, 74, 82) : Gdiplus::Color(255, 224, 228, 234);
-	Gdiplus::Pen divPen(divColor, 1.0f);
-	auto drawBarDivider = [&](int xPos)
-	{
-		graphics.DrawLine(&divPen, xPos, barY + 9, xPos, barY + barH - 9);
-	};
-
-	const int btnTop = barY + (barH - btnH) / 2;
-	int curX = barX + barPadX;
-	m_inlineAnnot.toolbarBtnRects[INLINE_ANNOT_BTN_COLOR].SetRect(
-		curX, btnTop, curX + btnWidths[0], btnTop + btnH);
-	curX += btnWidths[0];
-	drawBarDivider(curX + divSpace / 2);
-	curX += divSpace;
-
-	m_inlineAnnot.toolbarBtnRects[INLINE_ANNOT_BTN_FONT_INC].SetRect(
-		curX, btnTop, curX + btnWidths[1], btnTop + btnH);
-	curX += btnWidths[1] + 2;
-	m_inlineAnnot.toolbarBtnRects[INLINE_ANNOT_BTN_FONT_DEC].SetRect(
-		curX, btnTop, curX + btnWidths[2], btnTop + btnH);
-	curX += btnWidths[2] + 2;
-	m_inlineAnnot.toolbarBtnRects[INLINE_ANNOT_BTN_CHAR_SPACE_INC].SetRect(
-		curX, btnTop, curX + btnWidths[3], btnTop + btnH);
-	curX += btnWidths[3] + 2;
-	m_inlineAnnot.toolbarBtnRects[INLINE_ANNOT_BTN_CHAR_SPACE_DEC].SetRect(
-		curX, btnTop, curX + btnWidths[4], btnTop + btnH);
-	curX += btnWidths[4];
-	drawBarDivider(curX + divSpace / 2);
-	curX += divSpace;
-
-	m_inlineAnnot.toolbarBtnRects[INLINE_ANNOT_BTN_DELETE].SetRect(
-		curX, btnTop, curX + btnWidths[5], btnTop + btnH);
-	curX += btnWidths[5] + 2;
-	m_inlineAnnot.toolbarBtnRects[INLINE_ANNOT_BTN_EXIT].SetRect(
-		curX, btnTop, curX + btnWidths[6], btnTop + btnH);
-
-	if (!m_captureBarFont.GetSafeHandle())
-	{
-		m_captureBarFont.CreateFont(-13, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, 0,
-			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-			CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑"));
-	}
-
-	CFont iconLetterFont;
-	iconLetterFont.CreateFont(-15, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, 0,
-		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("Segoe UI"));
-
-	CFont avSmallFont;
-	avSmallFont.CreateFont(-11, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, 0,
-		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("Segoe UI"));
-
-	for (int i = 0; i < INLINE_ANNOT_BTN_COUNT; ++i)
-	{
-		const CRect& rc = m_inlineAnnot.toolbarBtnRects[i];
-		const bool disabled =
-			(i == INLINE_ANNOT_BTN_FONT_INC && m_inlineAnnot.fontSizePt >= 47.9f) ||
-			(i == INLINE_ANNOT_BTN_FONT_DEC && m_inlineAnnot.fontSizePt <= 8.1f) ||
-			(i == INLINE_ANNOT_BTN_CHAR_SPACE_INC && m_inlineAnnot.charSpacingPt >= 23.9f) ||
-			(i == INLINE_ANNOT_BTN_CHAR_SPACE_DEC && m_inlineAnnot.charSpacingPt <= 0.01f);
-		const bool hovered = !disabled && (m_inlineAnnot.hoverToolbarBtn == i);
-		const bool pressed = !disabled && (m_inlineAnnot.pressedToolbarBtn == i);
-		const bool toggled = (i == INLINE_ANNOT_BTN_COLOR && m_inlineAnnot.colorPopupOpen);
-
-		if (hovered || pressed || toggled)
-		{
-			Gdiplus::Color btnBg;
-			if (i == INLINE_ANNOT_BTN_DELETE && (hovered || pressed))
-			{
-				btnBg = pressed ? Gdiplus::Color(255, 254, 215, 215) :
-					Gdiplus::Color(255, 254, 232, 232);
-			}
-			else if (darkUi)
-			{
-				btnBg = pressed ? Gdiplus::Color(255, 70, 77, 88) : Gdiplus::Color(255, 58, 64, 73);
-			}
-			else
-			{
-				btnBg = pressed ? Gdiplus::Color(255, 218, 230, 247) : Gdiplus::Color(255, 236, 242, 251);
-			}
-			fillRoundPath(Gdiplus::RectF(
-				static_cast<Gdiplus::REAL>(rc.left),
-				static_cast<Gdiplus::REAL>(rc.top),
-				static_cast<Gdiplus::REAL>(rc.Width()),
-				static_cast<Gdiplus::REAL>(rc.Height())),
-				4.5f, btnBg, Gdiplus::Color(0, 0, 0, 0), 0.0f);
-		}
-
-		const COLORREF fgCol = disabled ?
-			(darkUi ? RGB(105, 112, 122) : RGB(188, 195, 205)) :
-			((i == INLINE_ANNOT_BTN_DELETE && hovered) ? RGB(210, 38, 48) :
-				(darkUi ? RGB(228, 233, 240) : RGB(52, 58, 68)));
-		const Gdiplus::Color gdipFg(255, GetRValue(fgCol), GetGValue(fgCol), GetBValue(fgCol));
-		Gdiplus::Pen iconPen(gdipFg, 1.35f);
-		iconPen.SetStartCap(Gdiplus::LineCapRound);
-		iconPen.SetEndCap(Gdiplus::LineCapRound);
-		iconPen.SetLineJoin(Gdiplus::LineJoinRound);
-
-		const float cx = (rc.left + rc.right) * 0.5f;
-		const float cy = (rc.top + rc.bottom) * 0.5f;
-
-		if (i == INLINE_ANNOT_BTN_COLOR)
-		{
-			// A + 底部当前颜色条 + 右侧下拉小箭头（与 3.png 一致）
-			pDC->SelectObject(&iconLetterFont);
-			pDC->SetTextColor(fgCol);
-			CRect aRect(rc.left + 3, rc.top + 1, rc.left + 23, rc.bottom - 6);
-			pDC->DrawText(_T("A"), &aRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-			fillRoundPath(Gdiplus::RectF(
-				static_cast<Gdiplus::REAL>(rc.left + 6),
-				static_cast<Gdiplus::REAL>(rc.bottom - 7),
-				14.0f, 3.6f),
-				1.5f,
-				Gdiplus::Color(255, GetRValue(m_inlineAnnot.color),
-					GetGValue(m_inlineAnnot.color), GetBValue(m_inlineAnnot.color)),
-				Gdiplus::Color(0, 0, 0, 0), 0.0f);
-
-			const float vx = static_cast<Gdiplus::REAL>(rc.right - 11);
-			const float vy = cy + 0.5f;
-			graphics.DrawLine(&iconPen, vx - 3.0f, vy - 1.5f, vx, vy + 1.8f);
-			graphics.DrawLine(&iconPen, vx, vy + 1.8f, vx + 3.0f, vy - 1.5f);
-		}
-		else if (i == INLINE_ANNOT_BTN_FONT_INC || i == INLINE_ANNOT_BTN_FONT_DEC)
-		{
-			// A^ 增大字号 / Aˇ 减小字号（与 3.png 一致）
-			pDC->SelectObject(&iconLetterFont);
-			pDC->SetTextColor(fgCol);
-			CRect aRect(rc.left + 2, rc.top + 2, rc.right - 7, rc.bottom - 1);
-			pDC->DrawText(_T("A"), &aRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-			const float ax = static_cast<Gdiplus::REAL>(rc.right - 8);
-			const float ay = static_cast<Gdiplus::REAL>(rc.top + 9);
-			if (i == INLINE_ANNOT_BTN_FONT_INC)
-			{
-				graphics.DrawLine(&iconPen, ax - 2.6f, ay + 1.4f, ax, ay - 1.5f);
-				graphics.DrawLine(&iconPen, ax, ay - 1.5f, ax + 2.6f, ay + 1.4f);
-			}
-			else
-			{
-				graphics.DrawLine(&iconPen, ax - 2.6f, ay - 1.4f, ax, ay + 1.5f);
-				graphics.DrawLine(&iconPen, ax, ay + 1.5f, ax + 2.6f, ay - 1.4f);
-			}
-		}
-		else if (i == INLINE_ANNOT_BTN_CHAR_SPACE_INC || i == INLINE_ANNOT_BTN_CHAR_SPACE_DEC)
-		{
-			// 还原 3.png 中的 AV + 底部 <-> / >-< 文字间距图标
-			pDC->SelectObject(&avSmallFont);
-			pDC->SetTextColor(fgCol);
-			CRect avRect(rc.left, rc.top + 2, rc.right, rc.bottom - 8);
-			pDC->DrawText(_T("AV"), &avRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-			Gdiplus::Pen arrowPen(gdipFg, 1.15f);
-			arrowPen.SetStartCap(Gdiplus::LineCapRound);
-			arrowPen.SetEndCap(Gdiplus::LineCapRound);
-			const float ay = static_cast<Gdiplus::REAL>(rc.bottom - 6);
-			if (i == INLINE_ANNOT_BTN_CHAR_SPACE_INC)
-			{
-				graphics.DrawLine(&arrowPen, cx - 6.8f, ay, cx + 6.8f, ay);
-				graphics.DrawLine(&arrowPen, cx - 4.4f, ay - 2.0f, cx - 6.8f, ay);
-				graphics.DrawLine(&arrowPen, cx - 4.4f, ay + 2.0f, cx - 6.8f, ay);
-				graphics.DrawLine(&arrowPen, cx + 4.4f, ay - 2.0f, cx + 6.8f, ay);
-				graphics.DrawLine(&arrowPen, cx + 4.4f, ay + 2.0f, cx + 6.8f, ay);
-			}
-			else
-			{
-				graphics.DrawLine(&arrowPen, cx - 7.5f, ay, cx - 1.5f, ay);
-				graphics.DrawLine(&arrowPen, cx - 3.6f, ay - 1.9f, cx - 1.5f, ay);
-				graphics.DrawLine(&arrowPen, cx - 3.6f, ay + 1.9f, cx - 1.5f, ay);
-
-				graphics.DrawLine(&arrowPen, cx + 7.5f, ay, cx + 1.5f, ay);
-				graphics.DrawLine(&arrowPen, cx + 3.6f, ay - 1.9f, cx + 1.5f, ay);
-				graphics.DrawLine(&arrowPen, cx + 3.6f, ay + 1.9f, cx + 1.5f, ay);
-			}
-		}
-		else if (i == INLINE_ANNOT_BTN_DELETE)
-		{
-			// 垃圾桶删除图标（与 3.png 一致）
-			graphics.DrawLine(&iconPen, cx - 6.5f, cy - 4.5f, cx + 6.5f, cy - 4.5f);
-			graphics.DrawLine(&iconPen, cx - 2.5f, cy - 6.5f, cx + 2.5f, cy - 6.5f);
-			graphics.DrawLine(&iconPen, cx - 2.5f, cy - 6.5f, cx - 2.5f, cy - 4.5f);
-			graphics.DrawLine(&iconPen, cx + 2.5f, cy - 6.5f, cx + 2.5f, cy - 4.5f);
-
-			graphics.DrawLine(&iconPen, cx - 4.8f, cy - 4.5f, cx - 4.0f, cy + 6.5f);
-			graphics.DrawLine(&iconPen, cx + 4.8f, cy - 4.5f, cx + 4.0f, cy + 6.5f);
-			graphics.DrawLine(&iconPen, cx - 4.0f, cy + 6.5f, cx + 4.0f, cy + 6.5f);
-
-			graphics.DrawLine(&iconPen, cx - 1.6f, cy - 1.8f, cx - 1.4f, cy + 3.8f);
-			graphics.DrawLine(&iconPen, cx + 1.6f, cy - 1.8f, cx + 1.4f, cy + 3.8f);
-		}
-		else if (i == INLINE_ANNOT_BTN_EXIT)
-		{
-			// 退出编辑按钮 (✕)
-			graphics.DrawLine(&iconPen, cx - 4.5f, cy - 4.5f, cx + 4.5f, cy + 4.5f);
-			graphics.DrawLine(&iconPen, cx + 4.5f, cy - 4.5f, cx - 4.5f, cy + 4.5f);
-		}
-	}
-
-	// 6. 点击颜色按钮展开 8 色调色板浮层
-	if (m_inlineAnnot.colorPopupOpen)
-	{
-		static const COLORREF kAnnotPalette[INLINE_ANNOT_SWATCH_COUNT] = {
-			RGB(0, 114, 206),
-			RGB(216, 43, 43),
-			RGB(32, 33, 36),
-			RGB(22, 148, 72),
-			RGB(230, 106, 18),
-			RGB(124, 58, 202),
-			RGB(198, 32, 104),
-			RGB(95, 107, 122)
-		};
-
-		const int swSize = 20;
-		const int swGap = 6;
-		const int palPad = 8;
-		const int palW = palPad * 2 + INLINE_ANNOT_SWATCH_COUNT * swSize +
-			(INLINE_ANNOT_SWATCH_COUNT - 1) * swGap;
-		const int palH = 36;
-		int palX = max(clientRect.left + 8, min(barRect.left, clientRect.right - palW - 8));
-		int palY = toolbarPlacedBelow ? (barRect.bottom + 6) : (barRect.top - palH - 6);
-		if (palY < clientRect.top + 6)
-			palY = barRect.bottom + 6;
-		if (palY + palH > clientRect.bottom - 6)
-			palY = max(clientRect.top + 6, barRect.top - palH - 6);
-
-		CRect palRect(palX, palY, palX + palW, palY + palH);
-		m_inlineAnnot.colorPopupViewRect = palRect;
-
-		fillRoundPath(
-			Gdiplus::RectF(static_cast<Gdiplus::REAL>(palRect.left - 1),
-				static_cast<Gdiplus::REAL>(palRect.top + 1),
-				static_cast<Gdiplus::REAL>(palRect.Width() + 2),
-				static_cast<Gdiplus::REAL>(palRect.Height() + 2)),
-			7.0f, Gdiplus::Color(24, 15, 23, 42), Gdiplus::Color(0, 0, 0, 0), 0.0f);
-		fillRoundPath(
-			Gdiplus::RectF(static_cast<Gdiplus::REAL>(palRect.left) + 0.5f,
-				static_cast<Gdiplus::REAL>(palRect.top) + 0.5f,
-				static_cast<Gdiplus::REAL>(palRect.Width() - 1),
-				static_cast<Gdiplus::REAL>(palRect.Height() - 1)),
-			6.0f,
-			darkUi ? Gdiplus::Color(252, 42, 46, 52) : Gdiplus::Color(254, 255, 255, 255),
-			darkUi ? Gdiplus::Color(255, 72, 79, 88) : Gdiplus::Color(255, 220, 226, 235),
-			1.0f);
-
-		const int swTop = palY + (palH - swSize) / 2;
-		for (int i = 0; i < INLINE_ANNOT_SWATCH_COUNT; ++i)
-		{
-			const int swLeft = palX + palPad + i * (swSize + swGap);
-			CRect swRect(swLeft, swTop, swLeft + swSize, swTop + swSize);
-			m_inlineAnnot.colorSwatchRects[i] = swRect;
-
-			const COLORREF c = kAnnotPalette[i];
-			Gdiplus::SolidBrush swBrush(Gdiplus::Color(255, GetRValue(c), GetGValue(c), GetBValue(c)));
-			Gdiplus::RectF swRf(
-				static_cast<Gdiplus::REAL>(swRect.left) + 1.0f,
-				static_cast<Gdiplus::REAL>(swRect.top) + 1.0f,
-				static_cast<Gdiplus::REAL>(swSize - 2),
-				static_cast<Gdiplus::REAL>(swSize - 2));
-			graphics.FillEllipse(&swBrush, swRf);
-
-			if (m_inlineAnnot.color == c)
-			{
-				Gdiplus::Pen selRingPen(edgeBlue, 1.8f);
-				Gdiplus::RectF ringRf(swRf.X - 2.2f, swRf.Y - 2.2f,
-					swRf.Width + 4.4f, swRf.Height + 4.4f);
-				graphics.DrawEllipse(&selRingPen, ringRf);
-
-				Gdiplus::Pen checkPen(Gdiplus::Color(255, 255, 255, 255), 1.6f);
-				checkPen.SetStartCap(Gdiplus::LineCapRound);
-				checkPen.SetEndCap(Gdiplus::LineCapRound);
-				const float scx = (swRect.left + swRect.right) * 0.5f;
-				const float scy = (swRect.top + swRect.bottom) * 0.5f;
-				graphics.DrawLine(&checkPen, scx - 3.5f, scy, scx - 1.0f, scy + 2.5f);
-				graphics.DrawLine(&checkPen, scx - 1.0f, scy + 2.5f, scx + 4.0f, scy - 2.8f);
-			}
-			else if (m_inlineAnnot.hoverColorSwatch == i)
-			{
-				Gdiplus::Pen hovPen(Gdiplus::Color(180, 0, 120, 212), 1.4f);
-				Gdiplus::RectF ringRf(swRf.X - 1.6f, swRf.Y - 1.6f,
-					swRf.Width + 3.2f, swRf.Height + 3.2f);
-				graphics.DrawEllipse(&hovPen, ringRf);
-			}
-		}
-	}
-	else if (m_inlineAnnot.hoverToolbarBtn >= 0 && m_inlineAnnot.hoverToolbarBtn < INLINE_ANNOT_BTN_COUNT)
-	{
-		// 悬停工具栏按钮时显示简洁提示胶囊（含实时字号/行距数值）
-		CString tipText;
-		switch (m_inlineAnnot.hoverToolbarBtn)
-		{
-		case INLINE_ANNOT_BTN_COLOR:
-			tipText = _T("字体颜色");
-			break;
-		case INLINE_ANNOT_BTN_FONT_INC:
-			tipText.Format(_T("增大字号 (%.0f pt)"), m_inlineAnnot.fontSizePt);
-			break;
-		case INLINE_ANNOT_BTN_FONT_DEC:
-			tipText.Format(_T("减小字号 (%.0f pt)"), m_inlineAnnot.fontSizePt);
-			break;
-		case INLINE_ANNOT_BTN_CHAR_SPACE_INC:
-			tipText.Format(_T("增大文字间距 (+%.1f pt)"), m_inlineAnnot.charSpacingPt);
-			break;
-		case INLINE_ANNOT_BTN_CHAR_SPACE_DEC:
-			tipText.Format(_T("减小文字间距 (+%.1f pt)"), m_inlineAnnot.charSpacingPt);
-			break;
-		case INLINE_ANNOT_BTN_DELETE:
-			tipText = _T("删除批注");
-			break;
-		case INLINE_ANNOT_BTN_EXIT:
-			tipText = _T("退出编辑 (Esc)");
-			break;
-		default:
-			break;
-		}
-		if (!tipText.IsEmpty())
-		{
-			pDC->SelectObject(&m_captureBarFont);
-			const CSize tipExt = pDC->GetTextExtent(tipText);
-			const int tipW = tipExt.cx + 16;
-			const int tipH = 22;
-			const CRect& btnRc = m_inlineAnnot.toolbarBtnRects[m_inlineAnnot.hoverToolbarBtn];
-			int tipX = max(clientRect.left + 6,
-				min((btnRc.left + btnRc.right - tipW) / 2, clientRect.right - tipW - 6));
-			int tipY = (barRect.top >= tipH + 8) ? (barRect.top - tipH - 5) : (barRect.bottom + 5);
-			CRect tipRect(tipX, tipY, tipX + tipW, tipY + tipH);
-			fillRoundPath(Gdiplus::RectF(
-				static_cast<Gdiplus::REAL>(tipRect.left),
-				static_cast<Gdiplus::REAL>(tipRect.top),
-				static_cast<Gdiplus::REAL>(tipRect.Width()),
-				static_cast<Gdiplus::REAL>(tipRect.Height())),
-				4.5f, Gdiplus::Color(225, 30, 35, 42), Gdiplus::Color(0, 0, 0, 0), 0.0f);
-			pDC->SetTextColor(RGB(246, 248, 252));
-			pDC->DrawText(tipText, &tipRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		}
-	}
-
-	pDC->SelectObject(pOldFont);
+	m_inlineAnnotCtrl.DrawOverlay(
+		pDC, clientRect, IsDarkReadingMode(m_readingMode), m_panOffset, m_layoutEngine);
 }
 
 bool CXiaoGongPDFDlg::HitTestAnnotationAtViewPoint(
@@ -12702,11 +8869,11 @@ bool CXiaoGongPDFDlg::HitTestAnnotationAtViewPoint(
 	outPageNumber = -1;
 	outHit = PageAnnotHitInfo{};
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!m_doc || !pDoc || m_totalPages <= 0)
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 		return false;
 
 	const int pageNumber = GetPageAtViewPoint(viewPt, false);
-	if (pageNumber < 0 || pageNumber >= m_totalPages)
+	if (pageNumber < 0 || pageNumber >= pDoc->GetTotalPages())
 		return false;
 
 	float fitzX = 0.0f;
@@ -12774,9 +8941,9 @@ void CXiaoGongPDFDlg::DrawSelectionActionBar(CDC* pDC, const CRect& clientRect)
 	if (!hasAny || !visibleCheck.IntersectRect(&unionRect, &clientRect))
 		return;
 
-	if (!m_captureBarFont.GetSafeHandle())
+	if (!m_selectionBarFont.GetSafeHandle())
 	{
-		m_captureBarFont.CreateFont(-13, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, 0,
+		m_selectionBarFont.CreateFont(-DpiScalePx(13), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, 0,
 			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
 			CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑"));
 	}
@@ -12805,37 +8972,49 @@ void CXiaoGongPDFDlg::DrawSelectionActionBar(CDC* pDC, const CRect& clientRect)
 		graphics.FillPath(&b, &path);
 		if (withBorder)
 		{
-			Gdiplus::Pen p(border, 1.0f);
+			Gdiplus::Pen p(border, max(1.0f, ::DpiScaleF(1.0f, m_dpi)));
 			graphics.DrawPath(&p, &path);
 		}
 	};
 
-	const int barH = 34;
-	const int pad = 4;
-	const int btnGap = 4;
-	const int btnWidths[SEL_BAR_COUNT] = { 54, 58, 66, 54 };
+	const int barH = DpiScalePx(34);
+	const int pad = DpiScalePx(4);
+	const int btnGap = DpiScalePx(4);
+	const int btnWidths[SEL_BAR_COUNT] = {
+		DpiScalePx(54),
+		DpiScalePx(58),
+		DpiScalePx(66),
+		DpiScalePx(54)
+	};
 	int barW = pad * 2 + btnGap * (SEL_BAR_COUNT - 1);
 	for (int w : btnWidths)
 		barW += w;
 
+	const int edgeMargin = DpiScalePx(8);
+	const int vertMargin = DpiScalePx(6);
 	int barX = (unionRect.left + unionRect.right - barW) / 2;
-	barX = max(clientRect.left + 8, min(barX, clientRect.right - barW - 8));
-	int barY = unionRect.bottom + 8;
-	if (barY + barH + 6 > clientRect.bottom)
-		barY = (unionRect.top >= barH + 12) ? (unionRect.top - barH - 8) : (clientRect.bottom - barH - 8);
-	barY = max(clientRect.top + 6, min(barY, clientRect.bottom - barH - 6));
+	barX = max(clientRect.left + edgeMargin, min(barX, clientRect.right - barW - edgeMargin));
+	int barY = unionRect.bottom + edgeMargin;
+	if (barY + barH + vertMargin > clientRect.bottom)
+	{
+		barY = (unionRect.top >= barH + DpiScalePx(12)) ?
+			(unionRect.top - barH - edgeMargin) :
+			(clientRect.bottom - barH - edgeMargin);
+	}
+	barY = max(clientRect.top + vertMargin, min(barY, clientRect.bottom - barH - vertMargin));
 
 	CRect barRect(barX, barY, barX + barW, barY + barH);
-	const bool dark = (m_readingMode == READING_NIGHT);
-	drawPill(barRect, 8.0f,
+	const bool dark = IsDarkReadingMode(m_readingMode);
+	drawPill(barRect, ::DpiScaleF(8.0f, m_dpi),
 		dark ? Gdiplus::Color(246, 40, 44, 50) : Gdiplus::Color(250, 255, 255, 255),
 		dark ? Gdiplus::Color(255, 72, 79, 88) : Gdiplus::Color(255, 206, 218, 235),
 		true);
 
 	pDC->SetBkMode(TRANSPARENT);
-	CFont* pOldFont = pDC->SelectObject(&m_captureBarFont);
+	CFont* pOldFont = pDC->SelectObject(&m_selectionBarFont);
 
 	const LPCTSTR labels[SEL_BAR_COUNT] = { _T("复制"), _T("高亮"), _T("下划线"), _T("批注") };
+	const float btnRadius = ::DpiScaleF(5.0f, m_dpi);
 	int curX = barX + pad;
 	for (int i = 0; i < SEL_BAR_COUNT; ++i)
 	{
@@ -12846,25 +9025,28 @@ void CXiaoGongPDFDlg::DrawSelectionActionBar(CDC* pDC, const CRect& clientRect)
 		const bool pressed = (m_pressedSelectionAction == i);
 		if (hovered || pressed)
 		{
-			Gdiplus::Color fill = dark ?
+			const Gdiplus::Color fill = dark ?
 				(pressed ? Gdiplus::Color(255, 68, 75, 85) : Gdiplus::Color(255, 56, 62, 70)) :
 				(pressed ? Gdiplus::Color(255, 216, 230, 248) : Gdiplus::Color(255, 234, 242, 253));
-			drawPill(m_selectionActionRects[i], 5.0f, fill, fill, false);
+			drawPill(m_selectionActionRects[i], btnRadius, fill, fill, false);
 		}
 		if (i == SEL_BAR_HIGHLIGHT)
 		{
-			// 底部黄色色带提示“荧光高亮”
 			CRect accent = m_selectionActionRects[i];
+			const int insetX = DpiScalePx(12);
+			const int barThick = max(2, DpiScalePx(3));
 			Gdiplus::SolidBrush hlBrush(Gdiplus::Color(210, 250, 204, 21));
-			graphics.FillRectangle(&hlBrush, accent.left + 12, accent.bottom - 4,
-				max(8, accent.Width() - 24), 3);
+			graphics.FillRectangle(&hlBrush, accent.left + insetX, accent.bottom - barThick - 1,
+				max(DpiScalePx(8), accent.Width() - insetX * 2), barThick);
 		}
 		else if (i == SEL_BAR_UNDERLINE)
 		{
 			CRect accent = m_selectionActionRects[i];
+			const int insetX = DpiScalePx(10);
+			const int barThick = max(2, DpiScalePx(2));
 			Gdiplus::SolidBrush ulBrush(Gdiplus::Color(220, 29, 124, 243));
-			graphics.FillRectangle(&ulBrush, accent.left + 10, accent.bottom - 4,
-				max(8, accent.Width() - 20), 2);
+			graphics.FillRectangle(&ulBrush, accent.left + insetX, accent.bottom - barThick - 1,
+				max(DpiScalePx(8), accent.Width() - insetX * 2), barThick);
 		}
 		pDC->SetTextColor(dark ? RGB(228, 233, 238) : RGB(36, 44, 54));
 		pDC->DrawText(labels[i], &m_selectionActionRects[i], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -12876,7 +9058,7 @@ void CXiaoGongPDFDlg::DrawSelectionActionBar(CDC* pDC, const CRect& clientRect)
 void CXiaoGongPDFDlg::OnMenuSavePdf()
 {
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!m_doc || !pDoc || m_totalPages <= 0)
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		SetStatusBarMessage(_T("请先打开 PDF 文档"));
 		return;
@@ -12887,7 +9069,7 @@ void CXiaoGongPDFDlg::OnMenuSavePdf()
 void CXiaoGongPDFDlg::OnMenuSavePdfAs()
 {
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!m_doc || !pDoc || m_totalPages <= 0)
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		MessageBox(_T("请先打开 PDF 文档"), _T("提示"), MB_OK | MB_ICONINFORMATION);
 		return;
@@ -12903,7 +9085,8 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 	if (pTargetDoc == GetActiveDocument())
 	{
 		FinishInlineTextAnnot(false);
-		SaveDialogStateToDocument(pTargetDoc);
+		pTargetDoc->SetPanOffset(CPoint(pTargetDoc->GetHorizontalScrollPosition(), 0));
+		pTargetDoc->SaveCurrentPageZoomState();
 	}
 
 	CancelAreaCaptureMode(false);
@@ -12920,7 +9103,8 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 			if (dot > 0)
 				defaultName = defaultName.Left(dot) + _T("_已批注.pdf");
 		}
-		CFileDialog saveDlg(FALSE, _T("pdf"), defaultName.IsEmpty() ? _T("已批注文档.pdf") : defaultName.GetString(),
+		CFileDialog saveDlg(FALSE, _T("pdf"),
+			defaultName.IsEmpty() ? _T("已批注文档.pdf") : defaultName.GetString(),
 			OFN_HIDEREADONLY | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
 			_T("PDF 文档 (*.pdf)|*.pdf||"), this);
 		if (saveDlg.DoModal() != IDOK)
@@ -12935,11 +9119,6 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 
 	CleanupSearches();
 
-	auto normalizeFilePath = [](const CString& path) -> CString
-	{
-		return NormalizeFullFilePath(path);
-	};
-
 	struct LockedSaveDocState
 	{
 		CPDFDocument* doc = nullptr;
@@ -12949,6 +9128,7 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 		float savedCustomZoom = 1.0f;
 		float savedUniformScale = 0.0f;
 		int savedScroll = 0;
+		int savedScrollH = 0;
 		PageLayoutMode savedLayoutMode = LAYOUT_SINGLE_CONTINUOUS;
 		std::map<int, int> savedRotations;
 		std::vector<ReadingHistoryEntry> savedBackHistory;
@@ -12969,7 +9149,7 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 		[&](const CString& replacePath)
 		{
 			lockedDocs.clear();
-			const CString normReplace = normalizeFilePath(replacePath);
+			const CString normReplace = NormalizeFullFilePath(replacePath);
 			if (normReplace.IsEmpty())
 				return;
 
@@ -12978,15 +9158,16 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 				CPDFDocument* openDoc = m_documents[i];
 				if (!openDoc || !openDoc->IsOpen())
 					continue;
-				if (normalizeFilePath(openDoc->GetFilePath()).CompareNoCase(normReplace) != 0)
+				if (NormalizeFullFilePath(openDoc->GetFilePath()).CompareNoCase(normReplace) != 0)
 					continue;
 
 				const bool isActive = (i == m_activeDocIndex);
 				if (isActive)
 				{
-					SaveDialogStateToDocument(openDoc);
 					ClearSelection();
+					InvalidateLinkCache();
 					CleanupBitmap();
+					m_layoutEngine.Clear();
 				}
 
 				LockedSaveDocState st;
@@ -12997,6 +9178,7 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 				st.savedCustomZoom = openDoc->GetCustomZoom();
 				st.savedUniformScale = openDoc->GetUniformScale();
 				st.savedScroll = openDoc->GetScrollPosition();
+				st.savedScrollH = openDoc->GetHorizontalScrollPosition();
 				st.savedLayoutMode = openDoc->GetLayoutMode();
 				st.savedRotations = openDoc->GetPageRotations();
 				st.savedBackHistory = openDoc->GetBackHistory();
@@ -13007,11 +9189,6 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 				lockedDocs.push_back(std::move(st));
 
 				openDoc->CloseDocument();
-				if (isActive)
-				{
-					m_doc = nullptr;
-					m_ctx = nullptr;
-				}
 			}
 		},
 		[&](const CString& /*replacePath*/, bool moved)
@@ -13022,7 +9199,7 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 					continue;
 
 				const int utf8Len = WideCharToMultiByte(CP_UTF8, 0, st.filePath, -1, NULL, 0, NULL, NULL);
-				std::vector<char> utf8Path(max(1, utf8Len), 0);
+				std::vector<char> utf8Path(static_cast<size_t>(max(1, utf8Len)), 0);
 				WideCharToMultiByte(CP_UTF8, 0, st.filePath, -1, utf8Path.data(), utf8Len, NULL, NULL);
 				const char* pwd = st.password.empty() ? nullptr : st.password.data();
 
@@ -13033,20 +9210,19 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 				if (reopened)
 				{
 					const int totalPages = st.doc->GetTotalPages();
-					const int clampedPage = max(0, min(st.savedPage, totalPages - 1));
+					const int clampedPage = max(0, min(st.savedPage, max(0, totalPages - 1)));
 					st.doc->SetCurrentPage(clampedPage);
 					st.doc->RestoreReadingZoom(st.savedZoomMode, st.savedCustomZoom, st.savedUniformScale);
 					st.doc->SetScrollPosition(st.savedScroll);
+					st.doc->SetHorizontalScrollPosition(st.savedScrollH);
 					st.doc->SetLayoutMode(st.savedLayoutMode);
 					st.doc->RestoreNavigationHistory(
 						std::move(st.savedBackHistory), std::move(st.savedForwardHistory));
 
 					if (moved)
 					{
-						// 旋转角度已永久写回 PDF 的 /Rotate，清空阅读器附加旋转记录防止二次叠加
 						st.doc->SetUnsavedAnnotations(false);
-						AfxGetApp()->WriteProfileString(_T("ReadingPosition"),
-							ReadingStateKey(st.filePath) + _T("_Rotations"), _T(""));
+						CReadingSessionStore::ClearSavedRotations(st.filePath);
 						SaveReadingPosition(st.doc);
 					}
 					else
@@ -13062,18 +9238,26 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 
 				if (st.wasActive && st.doc->IsOpen())
 				{
-					LoadDialogStateFromDocument(st.doc);
 					ClearSearchResults();
-					if (m_uniformScale <= 0.0f)
+					if (st.doc->GetUniformScale() <= 0.0f)
+					{
 						CalculatePagePositions(true);
+					}
 					else
-						CalculatePagePositions(m_zoomMode == ZOOM_FIT_WIDTH || m_zoomMode == ZOOM_FIT_PAGE);
+					{
+						const ZoomMode zm = st.doc->GetZoomMode();
+						CalculatePagePositions(zm == ZOOM_FIT_WIDTH || zm == ZOOM_FIT_PAGE);
+					}
 					UpdateScrollBar();
 					RenderVisiblePages();
 					m_sidebarSyncedDoc = nullptr;
 					SyncSidebarForActiveDocument();
 					UpdatePageControls();
 					UpdateStatusBar();
+				}
+				else if (st.doc->IsOpen())
+				{
+					st.doc->TrimInactiveCaches(true);
 				}
 			}
 			lockedDocs.clear();
@@ -13088,8 +9272,8 @@ bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 		return false;
 	}
 
-	const bool savedInPlace = (normalizeFilePath(targetPath).CompareNoCase(
-		normalizeFilePath(pTargetDoc->GetFilePath())) == 0);
+	const bool savedInPlace = (NormalizeFullFilePath(targetPath).CompareNoCase(
+		NormalizeFullFilePath(pTargetDoc->GetFilePath())) == 0);
 	if (savedInPlace)
 	{
 		pTargetDoc->SetUnsavedAnnotations(false);
@@ -13139,18 +9323,17 @@ void CXiaoGongPDFDlg::SwitchSidebarTab(SidebarTabMode tab, bool saveToDoc)
 	m_sidebarTab = tab;
 	m_sidebarHeader.SetActiveTab(tab);
 
-	if (saveToDoc)
-	{
-		if (CPDFDocument* pDoc = GetActiveDocument())
-			pDoc->SetSidebarTab(tab);
-	}
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (saveToDoc && pDoc)
+		pDoc->SetSidebarTab(tab);
 
 	UpdateSidebarWindowsVisibility(true);
 
 	if (tab == SIDEBAR_TAB_THUMBNAILS &&
 		m_thumbnailListWnd.GetSafeHwnd() && m_thumbnailListWnd.IsWindowVisible())
 	{
-		m_thumbnailListWnd.EnsurePageVisible(m_currentPage);
+		if (pDoc && pDoc->IsOpen())
+			m_thumbnailListWnd.EnsurePageVisible(pDoc->GetCurrentPage());
 		m_thumbnailListWnd.Invalidate(FALSE);
 		m_thumbnailListWnd.TriggerVisibleRender();
 	}
@@ -13168,9 +9351,11 @@ void CXiaoGongPDFDlg::SwitchSidebarTab(SidebarTabMode tab, bool saveToDoc)
 
 void CXiaoGongPDFDlg::UpdateSidebarWindowsVisibility(bool allowVisible)
 {
-	const bool showSearchResults = m_searchResultsVisible && m_doc;
+	const CPDFDocument* pDoc = GetActiveDocument();
+	const bool hasDoc = (pDoc != nullptr && pDoc->IsOpen());
+	const bool showSearchResults = m_searchResultsVisible && hasDoc;
 	const bool showNavSidebar = allowVisible && !m_isFullscreen &&
-		m_outlineVisible && m_doc && !showSearchResults;
+		m_outlineVisible && hasDoc && !showSearchResults;
 
 	if (m_sidebarHeader.GetSafeHwnd())
 		m_sidebarHeader.ShowWindow(showNavSidebar ? SW_SHOW : SW_HIDE);
@@ -13188,7 +9373,7 @@ void CXiaoGongPDFDlg::UpdateSidebarWindowsVisibility(bool allowVisible)
 		m_thumbnailListWnd.ShowWindow(wantShow ? SW_SHOW : SW_HIDE);
 		if (wantShow && !wasVisible)
 		{
-			m_thumbnailListWnd.EnsurePageVisible(m_currentPage);
+			m_thumbnailListWnd.EnsurePageVisible(pDoc->GetCurrentPage());
 			m_thumbnailListWnd.Invalidate(FALSE);
 			m_thumbnailListWnd.TriggerVisibleRender();
 		}
@@ -13204,7 +9389,7 @@ void CXiaoGongPDFDlg::UpdateSidebarWindowsVisibility(bool allowVisible)
 void CXiaoGongPDFDlg::SyncSidebarForActiveDocument()
 {
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc || !m_doc || m_totalPages <= 0)
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		m_sidebarSyncedDoc = nullptr;
 		m_currentDocHasOutline = false;
@@ -13230,16 +9415,14 @@ void CXiaoGongPDFDlg::SyncSidebarForActiveDocument()
 	}
 
 	UpdateOutlineTree();
-	m_thumbnailListWnd.SetDocumentPageCount(m_totalPages, m_currentPage);
+	m_thumbnailListWnd.SetDocumentPageCount(pDoc->GetTotalPages(), pDoc->GetCurrentPage());
 
 	m_sidebarSyncedDoc = pDoc;
 	RefreshAnnotationsSidebar();
 
 	SidebarTabMode targetTab = pDoc->GetSidebarTab();
 	if (targetTab == SIDEBAR_TAB_AUTO)
-	{
 		targetTab = m_currentDocHasOutline ? SIDEBAR_TAB_OUTLINE : SIDEBAR_TAB_THUMBNAILS;
-	}
 	SwitchSidebarTab(targetTab, false);
 }
 
@@ -13252,7 +9435,7 @@ void CXiaoGongPDFDlg::RefreshAnnotationsSidebar()
 	}
 
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc || !m_doc || m_totalPages <= 0)
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
 		m_annotListWnd.ClearAnnotations();
 		m_sidebarHeader.SetAnnotationCount(0);
@@ -13272,14 +9455,14 @@ bool CXiaoGongPDFDlg::QueryOrRenderPageThumbnail(int pageIndex, int maxWidth, in
 	outPagePxSize = CSize(0, 0);
 
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc || !m_ctx || !m_doc || pageIndex < 0 || pageIndex >= m_totalPages)
+	if (!pDoc || !pDoc->IsOpen() || pageIndex < 0 || pageIndex >= pDoc->GetTotalPages())
 		return false;
 
 	fz_rect bounds = {};
 	if (!pDoc->GetPageBaseBounds(pageIndex, bounds) && !TryGetPageBaseBounds(pageIndex, bounds))
 		return false;
 
-	const int rotation = GetPageRotation(pageIndex);
+	const int rotation = pDoc->GetPageRotation(pageIndex);
 	float pageW = bounds.x1 - bounds.x0;
 	float pageH = bounds.y1 - bounds.y0;
 	if (pageW <= 0.0f || pageH <= 0.0f)
@@ -13294,7 +9477,19 @@ bool CXiaoGongPDFDlg::QueryOrRenderPageThumbnail(int pageIndex, int maxWidth, in
 	const int thumbH = max(1, min(maxHeight, static_cast<int>(std::round(pageH * fitScale))));
 	outPagePxSize = CSize(thumbW, thumbH);
 
-	const ::PageCacheKey key{ pageIndex, thumbW, thumbH, rotation };
+	const PageRenderTheme theme = CurrentPageRenderTheme();
+	const ::PageCacheKey key{
+		pageIndex,
+		thumbW,
+		thumbH,
+		rotation,
+		static_cast<unsigned char>(theme)
+	};
+
+	CSingleLock lock(&m_renderLock, TRUE);
+	if (!pDoc->IsOpen() || pDoc != GetActiveDocument())
+		return false;
+
 	if (HBITMAP hCached = pDoc->FindCachedThumbnail(key))
 	{
 		outBitmap = hCached;
@@ -13304,14 +9499,10 @@ bool CXiaoGongPDFDlg::QueryOrRenderPageThumbnail(int pageIndex, int maxWidth, in
 	if (!renderIfMissing)
 		return true;
 
-	CSingleLock lock(&m_renderLock, TRUE);
-	if (!m_ctx || !m_doc || pDoc != GetActiveDocument())
+	fz_context* ctx = pDoc->GetContext();
+	fz_document* doc = pDoc->GetDocument();
+	if (!ctx || !doc)
 		return false;
-	if (HBITMAP hCachedAfterLock = pDoc->FindCachedThumbnail(key))
-	{
-		outBitmap = hCachedAfterLock;
-		return true;
-	}
 
 	BITMAPINFO bmi = {};
 	bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -13348,28 +9539,28 @@ bool CXiaoGongPDFDlg::QueryOrRenderPageThumbnail(int pageIndex, int maxWidth, in
 	fz_var(pDev);
 	fz_var(rendered);
 
-	fz_try(m_ctx)
+	fz_try(ctx)
 	{
-		pPage = fz_load_page(m_ctx, m_doc, pageIndex);
-		pPixmap = fz_new_pixmap_with_data(m_ctx, fz_device_bgr(m_ctx),
+		pPage = fz_load_page(ctx, doc, pageIndex);
+		pPixmap = fz_new_pixmap_with_data(ctx, fz_device_bgr(ctx),
 			thumbW, thumbH, nullptr, 1, thumbW * 4, pBits);
-		fz_clear_pixmap_with_value(m_ctx, pPixmap, 0xff);
+		fz_clear_pixmap_with_value(ctx, pPixmap, 0xff);
 		const fz_matrix ctm = BuildPageRenderMatrix(bounds, renderScale, rotation);
-		pDev = fz_new_draw_device(m_ctx, ctm, pPixmap);
-		fz_run_page(m_ctx, pPage, pDev, fz_identity, nullptr);
-		fz_close_device(m_ctx, pDev);
+		pDev = fz_new_draw_device(ctx, ctm, pPixmap);
+		fz_run_page(ctx, pPage, pDev, fz_identity, nullptr);
+		fz_close_device(ctx, pDev);
 		rendered = true;
 	}
-	fz_always(m_ctx)
+	fz_always(ctx)
 	{
 		if (pDev)
-			fz_drop_device(m_ctx, pDev);
+			fz_drop_device(ctx, pDev);
 		if (pPixmap)
-			fz_drop_pixmap(m_ctx, pPixmap);
+			fz_drop_pixmap(ctx, pPixmap);
 		if (pPage)
-			fz_drop_page(m_ctx, pPage);
+			fz_drop_page(ctx, pPage);
 	}
-	fz_catch(m_ctx)
+	fz_catch(ctx)
 	{
 		rendered = false;
 	}
@@ -13380,25 +9571,25 @@ bool CXiaoGongPDFDlg::QueryOrRenderPageThumbnail(int pageIndex, int maxWidth, in
 		return false;
 	}
 
-	pDoc->PutCachedThumbnail(key, hBitmap);
+	ApplyThemeFilterToBitmapBits(theme, pBits, thumbW, thumbH, thumbW * 4);
+	const size_t bmpBytes = static_cast<size_t>(thumbW) * static_cast<size_t>(thumbH) * 4u;
+	pDoc->PutCachedThumbnail(key, hBitmap, bmpBytes);
 	outBitmap = hBitmap;
 	return true;
 }
 
 void CXiaoGongPDFDlg::RotateSpecificPage(int pageIndex, int degrees)
 {
-	if (!m_doc || m_totalPages <= 0 || pageIndex < 0 || pageIndex >= m_totalPages)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pageIndex < 0 || pageIndex >= pDoc->GetTotalPages())
 		return;
 
-	if (pageIndex == m_currentPage)
+	const int curPage = pDoc->GetCurrentPage();
+	if (pageIndex == curPage)
 	{
 		RotatePage(degrees);
 		return;
 	}
-
-	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc)
-		return;
 
 	FinishInlineTextAnnot(false);
 	ClearSelection();
@@ -13407,47 +9598,53 @@ void CXiaoGongPDFDlg::RotateSpecificPage(int pageIndex, int degrees)
 
 	float relPageOffset = 0.0f;
 	bool hasRelPageOffset = false;
-	if (m_currentPage >= 0 &&
-		m_currentPage < static_cast<int>(m_pageRowTops.size()) &&
-		m_currentPage < static_cast<int>(m_pageRowHeights.size()) &&
-		m_pageRowHeights[m_currentPage] > 0)
+	const auto& rowTopsBefore = m_layoutEngine.GetPageRowTops();
+	const auto& rowHeightsBefore = m_layoutEngine.GetPageRowHeights();
+	if (curPage >= 0 &&
+		curPage < static_cast<int>(rowTopsBefore.size()) &&
+		curPage < static_cast<int>(rowHeightsBefore.size()) &&
+		rowHeightsBefore[curPage] > 0)
 	{
-		relPageOffset = static_cast<float>(m_scrollPosition - m_pageRowTops[m_currentPage]) /
-			static_cast<float>(m_pageRowHeights[m_currentPage]);
+		relPageOffset = static_cast<float>(pDoc->GetScrollPosition() - rowTopsBefore[curPage]) /
+			static_cast<float>(rowHeightsBefore[curPage]);
 		hasRelPageOffset = true;
 	}
 
-	const int currentRotation = GetPageRotation(pageIndex);
+	const int currentRotation = pDoc->GetPageRotation(pageIndex);
 	const int newRotation = (currentRotation + degrees + 360) % 360;
-	m_pageRotations[pageIndex] = newRotation;
-	pDoc->SetPageRotation(pageIndex, newRotation);
-	pDoc->InvalidatePageRenderCache(pageIndex);
+	{
+		CSingleLock lock(&m_renderLock, TRUE);
+		pDoc->SetPageRotation(pageIndex, newRotation);
+		pDoc->InvalidatePageRenderCache(pageIndex);
+	}
 
 	CalculatePagePositions();
+	const auto& rowTopsAfter = m_layoutEngine.GetPageRowTops();
+	const auto& rowHeightsAfter = m_layoutEngine.GetPageRowHeights();
 	if (hasRelPageOffset &&
-		m_currentPage >= 0 &&
-		m_currentPage < static_cast<int>(m_pageRowTops.size()) &&
-		m_currentPage < static_cast<int>(m_pageRowHeights.size()))
+		curPage >= 0 &&
+		curPage < static_cast<int>(rowTopsAfter.size()) &&
+		curPage < static_cast<int>(rowHeightsAfter.size()))
 	{
 		CRect viewRect;
 		m_pdfView.GetClientRect(&viewRect);
-		const int maxScroll = max(0, m_totalScrollHeight - viewRect.Height());
-		const int targetY = m_pageRowTops[m_currentPage] +
-			static_cast<int>(relPageOffset * m_pageRowHeights[m_currentPage]);
-		m_scrollPosition = max(0, min(targetY, maxScroll));
+		const int maxScroll = max(0, m_layoutEngine.GetTotalScrollHeight() - viewRect.Height());
+		const int targetY = rowTopsAfter[curPage] +
+			static_cast<int>(relPageOffset * rowHeightsAfter[curPage]);
+		pDoc->SetScrollPosition(max(0, min(targetY, maxScroll)));
 	}
 	UpdateScrollBar();
 	RenderVisiblePages();
 	m_thumbnailListWnd.NotifyPageInvalidated(pageIndex);
 
-	SaveDialogStateToDocument(pDoc);
 	SaveReadingPosition(pDoc);
 	UpdateStatusBar();
 }
 
 void CXiaoGongPDFDlg::CopySpecificPageAsImage(int pageIndex)
 {
-	if (!m_doc || m_totalPages <= 0 || pageIndex < 0 || pageIndex >= m_totalPages)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pageIndex < 0 || pageIndex >= pDoc->GetTotalPages())
 		return;
 
 	ExportBitmapBuffer buffer;
@@ -13475,7 +9672,8 @@ void CXiaoGongPDFDlg::CopySpecificPageAsImage(int pageIndex)
 
 void CXiaoGongPDFDlg::ShowThumbnailContextMenu(int pageIndex, CPoint screenPt)
 {
-	if (!m_doc || pageIndex < 0 || pageIndex >= m_totalPages)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pageIndex < 0 || pageIndex >= pDoc->GetTotalPages())
 		return;
 
 	enum ThumbCtxCmd : UINT
@@ -13525,7 +9723,8 @@ void CXiaoGongPDFDlg::ShowThumbnailContextMenu(int pageIndex, CPoint screenPt)
 
 void CXiaoGongPDFDlg::NavigateToSidebarAnnotation(const DocumentAnnotationItem& item)
 {
-	if (!m_doc || item.pageNumber < 0 || item.pageNumber >= m_totalPages)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || item.pageNumber < 0 || item.pageNumber >= pDoc->GetTotalPages())
 		return;
 
 	FinishInlineTextAnnot(false);
@@ -13535,36 +9734,40 @@ void CXiaoGongPDFDlg::NavigateToSidebarAnnotation(const DocumentAnnotationItem& 
 	const bool hadBeforeAnnot = CaptureCurrentReadingHistoryEntry(beforeAnnotEntry);
 
 	const int pageNum = item.pageNumber;
-	m_currentPage = pageNum;
+	pDoc->SetCurrentPage(pageNum);
 
-	if (!m_pageYPositions.empty() && pageNum < static_cast<int>(m_pageYPositions.size()))
+	const auto& pageYPositions = m_layoutEngine.GetPageYPositions();
+	const auto& pageRowTops = m_layoutEngine.GetPageRowTops();
+	const float uniformScale = pDoc->GetUniformScale();
+
+	if (!pageYPositions.empty() && pageNum < static_cast<int>(pageYPositions.size()))
 	{
 		CRect viewRect;
 		m_pdfView.GetClientRect(&viewRect);
 		const int viewW = max(1, viewRect.Width());
 		const int viewH = max(1, viewRect.Height());
 
-		int targetScrollV = (pageNum < static_cast<int>(m_pageRowTops.size())) ?
-			m_pageRowTops[pageNum] : m_pageYPositions[pageNum];
+		int targetScrollV = (pageNum < static_cast<int>(pageRowTops.size())) ?
+			pageRowTops[pageNum] : pageYPositions[pageNum];
 		bool hasTargetAnnotRect = false;
 		CRect annotRect(0, 0, 0, 0);
 
 		fz_rect bounds = {};
 		if (!fz_is_empty_rect(item.fitzBounds) && !fz_is_infinite_rect(item.fitzBounds) &&
-			TryGetPageBaseBounds(pageNum, bounds))
+			uniformScale > 0.0f && TryGetPageBaseBounds(pageNum, bounds))
 		{
-			const int rotation = GetPageRotation(pageNum);
+			const int rotation = pDoc->GetPageRotation(pageNum);
 			annotRect = TransformQuadToBitmapRect(
-				fz_quad_from_rect(item.fitzBounds), bounds, rotation, m_uniformScale);
+				fz_quad_from_rect(item.fitzBounds), bounds, rotation, uniformScale);
 			hasTargetAnnotRect = true;
 
-			const int annotCenterY = m_pageYPositions[pageNum] +
+			const int annotCenterY = pageYPositions[pageNum] +
 				(annotRect.top + annotRect.bottom) / 2;
 			targetScrollV = annotCenterY - viewH / 3;
 		}
 
-		const int maxScrollV = max(0, m_totalScrollHeight - viewH);
-		m_scrollPosition = max(0, min(targetScrollV, maxScrollV));
+		const int maxScrollV = max(0, m_layoutEngine.GetTotalScrollHeight() - viewH);
+		pDoc->SetScrollPosition(max(0, min(targetScrollV, maxScrollV)));
 
 		if (hasTargetAnnotRect)
 		{
@@ -13577,15 +9780,15 @@ void CXiaoGongPDFDlg::NavigateToSidebarAnnotation(const DocumentAnnotationItem& 
 				if (rightP >= 0 && pageNum == rightP)
 				{
 					float wL = 0.0f, hL = 0.0f;
-					if (CPDFDocument* pDoc = GetActiveDocument())
+					if (pDoc->GetPageBounds(leftP, wL, hL))
 					{
-						if (pDoc->GetPageBounds(leftP, wL, hL))
-							offsetInRow = ClampRenderDimension(wL * m_uniformScale) + SPREAD_GAP;
+						offsetInRow = ClampRenderDimension(wL * uniformScale) +
+							CPDFLayoutEngine::SpreadGap(m_dpi);
 					}
 				}
 				const int annotCenterX = offsetInRow + (annotRect.left + annotRect.right) / 2;
 				const int maxScrollH = max(0, horizContentWidth - viewW);
-				m_scrollPositionH = max(0, min(annotCenterX - viewW / 2, maxScrollH));
+				pDoc->SetHorizontalScrollPosition(max(0, min(annotCenterX - viewW / 2, maxScrollH)));
 			}
 		}
 		m_panOffset = CPoint(0, 0);
@@ -13595,20 +9798,21 @@ void CXiaoGongPDFDlg::NavigateToSidebarAnnotation(const DocumentAnnotationItem& 
 		UpdatePageControls();
 	}
 
-	m_thumbnailListWnd.SetCurrentPage(m_currentPage, true);
+	m_thumbnailListWnd.SetCurrentPage(pageNum, true);
 	if (hadBeforeAnnot)
 		CommitNavigationHistoryIfMoved(beforeAnnotEntry);
 }
 
 void CXiaoGongPDFDlg::EditSidebarAnnotation(const DocumentAnnotationItem& item)
 {
-	if (!m_doc || item.pageNumber < 0 || item.pageNumber >= m_totalPages)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || item.pageNumber < 0 || item.pageNumber >= pDoc->GetTotalPages())
 		return;
 
 	NavigateToSidebarAnnotation(item);
 
-	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc)
+	pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen())
 		return;
 
 	PageAnnotHitInfo hitInfo;
@@ -13652,13 +9856,14 @@ void CXiaoGongPDFDlg::EditSidebarAnnotation(const DocumentAnnotationItem& item)
 
 void CXiaoGongPDFDlg::DeleteSidebarAnnotation(const DocumentAnnotationItem& item)
 {
-	if (!m_doc || item.pageNumber < 0 || item.pageNumber >= m_totalPages)
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || item.pageNumber < 0 || item.pageNumber >= pDoc->GetTotalPages())
 		return;
 
 	FinishInlineTextAnnot(false);
 
-	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc)
+	pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen())
 		return;
 
 	bool deleted = false;
@@ -13687,7 +9892,8 @@ void CXiaoGongPDFDlg::DeleteSidebarAnnotation(const DocumentAnnotationItem& item
 void CXiaoGongPDFDlg::ShowSidebarAnnotationContextMenu(
 	const DocumentAnnotationItem& item, CPoint screenPt)
 {
-	if (!m_doc || item.pageNumber < 0 || item.pageNumber >= m_totalPages)
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || item.pageNumber < 0 || item.pageNumber >= pDoc->GetTotalPages())
 		return;
 
 	enum AnnotSideCtxCmd : UINT

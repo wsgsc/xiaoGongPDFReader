@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <mupdf/pdf.h>
@@ -6,7 +7,11 @@
 
 namespace
 {
-	constexpr size_t MUPDF_STORE_LIMIT = 256u * 1024u * 1024u;
+#ifdef _WIN64
+	constexpr size_t MUPDF_STORE_LIMIT = 128u * 1024u * 1024u;
+#else
+	constexpr size_t MUPDF_STORE_LIMIT = 48u * 1024u * 1024u;
+#endif
 
 	struct MuPDFLocksHolder
 	{
@@ -218,6 +223,80 @@ void DeleteTempPdfFile(const CString& tempPath)
 		::DeleteFile(ToExtendedWin32Path(NormalizeFullFilePath(tempPath)));
 }
 
+void ApplySmartNightFilterToBgra(BYTE* pBits, int width, int height, int stride)
+{
+	if (!pBits || width <= 0 || height <= 0 || stride < width * 4)
+		return;
+
+	for (int y = 0; y < height; ++y)
+	{
+		BYTE* pRow = pBits + static_cast<size_t>(y) * static_cast<size_t>(stride);
+		for (int x = 0; x < width; ++x)
+		{
+			BYTE* px = pRow + static_cast<size_t>(x) * 4;
+			const int b = px[0];
+			const int g = px[1];
+			const int r = px[2];
+
+			const int mx = (r >= g) ? ((r >= b) ? r : b) : ((g >= b) ? g : b);
+			const int mn = (r <= g) ? ((r <= b) ? r : b) : ((g <= b) ? g : b);
+			const int chroma = mx - mn;
+
+			// 保色相明度反转：灰阶白底 -> RGB(30,33,36)，黑字 -> RGB(226,231,236)，红蓝曲线保持原色相无白边
+			const int shift = 255 - mx - mn;
+			const int hr = r + shift;
+			const int hg = g + shift;
+			const int hb = b + shift;
+
+			const int mr = 30 + (hr * 196 + 127) / 255;
+			const int mg = 33 + (hg * 198 + 127) / 255;
+			const int mb = 36 + (hb * 200 + 127) / 255;
+
+			if (chroma <= 28 || mn >= 235)
+			{
+				px[0] = static_cast<BYTE>(mb);
+				px[1] = static_cast<BYTE>(mg);
+				px[2] = static_cast<BYTE>(mr);
+			}
+			else
+			{
+				// 高饱和彩色像素（彩色照片、热力图、彩色填充）：平滑过渡到柔和原色，避免人像/照片负片化
+				int satW = min(256, (chroma - 28) * 4);
+				if (mn > 175)
+					satW = (satW * (235 - mn)) / 60;
+
+				const int origR = (r * 236) >> 8;
+				const int origG = (g * 236) >> 8;
+				const int origB = (b * 236) >> 8;
+				const int invW = 256 - satW;
+
+				px[0] = static_cast<BYTE>((mb * invW + origB * satW) >> 8);
+				px[1] = static_cast<BYTE>((mg * invW + origG * satW) >> 8);
+				px[2] = static_cast<BYTE>((mr * invW + origR * satW) >> 8);
+			}
+		}
+	}
+}
+
+void ApplyDarkSoftFilterToBgra(BYTE* pBits, int width, int height, int stride)
+{
+	if (!pBits || width <= 0 || height <= 0 || stride < width * 4)
+		return;
+
+	// 深色柔和滤镜：不反转任何明度与色彩（兼容医学灰阶影像/显微镜图/全彩画册），仅降低白底刺眼眩光
+	for (int y = 0; y < height; ++y)
+	{
+		BYTE* pRow = pBits + static_cast<size_t>(y) * static_cast<size_t>(stride);
+		for (int x = 0; x < width; ++x)
+		{
+			BYTE* px = pRow + static_cast<size_t>(x) * 4;
+			px[0] = static_cast<BYTE>(18 + (static_cast<int>(px[0]) * 182) / 255);
+			px[1] = static_cast<BYTE>(20 + (static_cast<int>(px[1]) * 188) / 255);
+			px[2] = static_cast<BYTE>(22 + (static_cast<int>(px[2]) * 190) / 255);
+		}
+	}
+}
+
 CPDFDocument::CPDFDocument()
 	: m_ctx(nullptr)
 	, m_doc(nullptr)
@@ -234,8 +313,13 @@ CPDFDocument::CPDFDocument()
 	, m_maxPageWidth(0.0f)
 	, m_panOffset(0, 0)
 	, m_canDrag(false)
+	, m_pageCacheBytes(0)
+	, m_thumbnailCacheBytes(0)
+	, m_storeDirty(false)
+	, m_lastActiveTick(::GetTickCount64())
 	, m_currentMatchIndex(-1)
 	, m_scrollPosition(0)
+	, m_scrollPositionH(0)
 {
 	m_lastWriteTime = { 0, 0 };
 	m_ctx = fz_new_context(nullptr, GetMuPDFLocksContext(), MUPDF_STORE_LIMIT);
@@ -322,8 +406,11 @@ PDFOpenResult CPDFDocument::OpenDocument(const char* filename, const char* passw
 	m_panOffset = CPoint(0, 0);
 	m_canDrag = false;
 	m_scrollPosition = 0;
+	m_scrollPositionH = 0;
+	m_storeDirty = true;
+	m_lastActiveTick = ::GetTickCount64();
 
-	if (!CachePageseBounds(cancelled))
+	if (!CachePagesBounds(cancelled))
 	{
 		CloseDocument();
 		return PDFOpenResult::Failed;
@@ -343,8 +430,11 @@ void CPDFDocument::CloseDocument()
 	if (m_doc && m_ctx)
 	{
 		fz_drop_document(m_ctx, m_doc);
+		fz_empty_store(m_ctx);
+		fz_shrink_store(m_ctx, 0);
 	}
 	m_doc = nullptr;
+	m_storeDirty = false;
 
 	m_filePath.Empty();
 	m_lastWriteTime = { 0, 0 };
@@ -367,10 +457,9 @@ void CPDFDocument::CloseDocument()
 	m_hasUnsavedAnnotations = false;
 	m_pageZoomStates.clear();
 	m_scrollPosition = 0;
+	m_scrollPositionH = 0;
 	ClearNavigationHistory();
-	m_searchMatches.clear();
-	m_currentMatchIndex = -1;
-	m_searchKeyword.Empty();
+	ClearSearchState();
 
 	m_pageBoundsCache.clear();
 	m_pageBoundsCached = false;
@@ -424,7 +513,7 @@ void CPDFDocument::RestoreReadingZoom(ZoomMode mode, float customZoom, float uni
 	m_uniformScale = uniformScale;
 }
 
-int CPDFDocument::GetPageRotation(int pageNumber)
+int CPDFDocument::GetPageRotation(int pageNumber) const
 {
 	auto it = m_pageRotations.find(pageNumber);
 	if (it != m_pageRotations.end())
@@ -534,7 +623,7 @@ void CPDFDocument::RecalculateMaxPageWidth()
 
 void CPDFDocument::SaveCurrentPageZoomState()
 {
-	m_pageZoomStates[m_currentPage] = PageZoomState(m_zoomMode, m_customZoom, m_panOffset);
+	m_pageZoomStates[m_currentPage] = PageZoomState(m_zoomMode, m_customZoom, CPoint(m_scrollPositionH, 0));
 }
 
 void CPDFDocument::RestorePageZoomState(int pageNumber)
@@ -545,6 +634,7 @@ void CPDFDocument::RestorePageZoomState(int pageNumber)
 		m_zoomMode = it->second.zoomMode;
 		m_customZoom = it->second.customZoom;
 		m_panOffset = it->second.panOffset;
+		m_scrollPositionH = max(0L, it->second.panOffset.x);
 		if (m_zoomMode == ZOOM_CUSTOM)
 		{
 			m_zoom = m_customZoom;
@@ -556,7 +646,7 @@ void CPDFDocument::RestorePageZoomState(int pageNumber)
 	}
 }
 
-PageZoomState CPDFDocument::GetPageZoomState(int pageNumber)
+PageZoomState CPDFDocument::GetPageZoomState(int pageNumber) const
 {
 	auto it = m_pageZoomStates.find(pageNumber);
 	if (it != m_pageZoomStates.end())
@@ -657,6 +747,81 @@ void CPDFDocument::RestoreNavigationHistory(
 	m_forwardHistory = std::move(forwardHistory);
 }
 
+size_t CPDFDocument::QueryBitmapBytes(HBITMAP hBitmap)
+{
+	if (!hBitmap)
+		return 0;
+	BITMAP info = { 0 };
+	if (::GetObject(hBitmap, sizeof(info), &info) == 0)
+		return 0;
+	return static_cast<size_t>(info.bmWidthBytes) * static_cast<size_t>(std::abs(info.bmHeight));
+}
+
+HBITMAP CPDFDocument::FindCachedPageBitmap(const PageCacheKey& key)
+{
+	auto it = m_pageCache.find(key);
+	if (it == m_pageCache.end() || !it->second.hBitmap)
+		return nullptr;
+
+	// O(1) splice 提升为最近使用，零内存分配、零 GDI 查询
+	m_cacheOrder.splice(m_cacheOrder.end(), m_cacheOrder, it->second.orderIt);
+	return it->second.hBitmap;
+}
+
+bool CPDFDocument::HasCachedPageBitmap(const PageCacheKey& key) const
+{
+	auto it = m_pageCache.find(key);
+	return it != m_pageCache.end() && it->second.hBitmap != nullptr;
+}
+
+void CPDFDocument::PutCachedPageBitmap(const PageCacheKey& key, HBITMAP hBitmap,
+	size_t byteSize, size_t maxBytes, size_t maxEntries)
+{
+	if (!hBitmap)
+		return;
+
+	if (byteSize == 0)
+		byteSize = QueryBitmapBytes(hBitmap);
+
+	auto existing = m_pageCache.find(key);
+	if (existing != m_pageCache.end())
+	{
+		if (existing->second.hBitmap && existing->second.hBitmap != hBitmap)
+		{
+			m_pageCacheBytes = (m_pageCacheBytes >= existing->second.byteSize) ?
+				(m_pageCacheBytes - existing->second.byteSize) : 0;
+			DeleteObject(existing->second.hBitmap);
+			existing->second.hBitmap = hBitmap;
+			existing->second.byteSize = byteSize;
+			m_pageCacheBytes += byteSize;
+		}
+		m_cacheOrder.splice(m_cacheOrder.end(), m_cacheOrder, existing->second.orderIt);
+	}
+	else
+	{
+		m_cacheOrder.push_back(key);
+		auto orderIt = std::prev(m_cacheOrder.end());
+		m_pageCache[key] = PageCacheItem{ hBitmap, byteSize, orderIt };
+		m_pageCacheBytes += byteSize;
+	}
+
+	while (m_cacheOrder.size() > 1 &&
+		(m_pageCache.size() > maxEntries || m_pageCacheBytes > maxBytes))
+	{
+		const PageCacheKey oldest = m_cacheOrder.front();
+		m_cacheOrder.pop_front();
+		auto oldIt = m_pageCache.find(oldest);
+		if (oldIt != m_pageCache.end())
+		{
+			m_pageCacheBytes = (m_pageCacheBytes >= oldIt->second.byteSize) ?
+				(m_pageCacheBytes - oldIt->second.byteSize) : 0;
+			if (oldIt->second.hBitmap)
+				DeleteObject(oldIt->second.hBitmap);
+			m_pageCache.erase(oldIt);
+		}
+	}
+}
+
 void CPDFDocument::ClearPageCache()
 {
 	for (auto& pair : m_pageCache)
@@ -668,6 +833,7 @@ void CPDFDocument::ClearPageCache()
 	}
 	m_pageCache.clear();
 	m_cacheOrder.clear();
+	m_pageCacheBytes = 0;
 }
 
 HBITMAP CPDFDocument::FindCachedThumbnail(const PageCacheKey& key)
@@ -676,37 +842,50 @@ HBITMAP CPDFDocument::FindCachedThumbnail(const PageCacheKey& key)
 	if (it == m_thumbnailCache.end() || !it->second.hBitmap)
 		return nullptr;
 
-	m_thumbnailCacheOrder.remove(key);
-	m_thumbnailCacheOrder.push_back(key);
+	m_thumbnailCacheOrder.splice(m_thumbnailCacheOrder.end(), m_thumbnailCacheOrder, it->second.orderIt);
 	return it->second.hBitmap;
 }
 
-void CPDFDocument::PutCachedThumbnail(const PageCacheKey& key, HBITMAP hBitmap)
+void CPDFDocument::PutCachedThumbnail(const PageCacheKey& key, HBITMAP hBitmap, size_t byteSize)
 {
 	if (!hBitmap)
 		return;
+
+	if (byteSize == 0)
+		byteSize = QueryBitmapBytes(hBitmap);
 
 	auto existing = m_thumbnailCache.find(key);
 	if (existing != m_thumbnailCache.end())
 	{
 		if (existing->second.hBitmap && existing->second.hBitmap != hBitmap)
+		{
+			m_thumbnailCacheBytes = (m_thumbnailCacheBytes >= existing->second.byteSize) ?
+				(m_thumbnailCacheBytes - existing->second.byteSize) : 0;
 			DeleteObject(existing->second.hBitmap);
-		existing->second.hBitmap = hBitmap;
-		m_thumbnailCacheOrder.remove(key);
+			existing->second.hBitmap = hBitmap;
+			existing->second.byteSize = byteSize;
+			m_thumbnailCacheBytes += byteSize;
+		}
+		m_thumbnailCacheOrder.splice(
+			m_thumbnailCacheOrder.end(), m_thumbnailCacheOrder, existing->second.orderIt);
 	}
 	else
 	{
-		m_thumbnailCache[key] = PageCacheItem{ hBitmap };
+		m_thumbnailCacheOrder.push_back(key);
+		auto orderIt = std::prev(m_thumbnailCacheOrder.end());
+		m_thumbnailCache[key] = PageCacheItem{ hBitmap, byteSize, orderIt };
+		m_thumbnailCacheBytes += byteSize;
 	}
-	m_thumbnailCacheOrder.push_back(key);
 
 	while ((int)m_thumbnailCacheOrder.size() > THUMBNAIL_CACHE_LIMIT)
 	{
-		PageCacheKey oldest = m_thumbnailCacheOrder.front();
+		const PageCacheKey oldest = m_thumbnailCacheOrder.front();
 		m_thumbnailCacheOrder.pop_front();
 		auto oldIt = m_thumbnailCache.find(oldest);
 		if (oldIt != m_thumbnailCache.end())
 		{
+			m_thumbnailCacheBytes = (m_thumbnailCacheBytes >= oldIt->second.byteSize) ?
+				(m_thumbnailCacheBytes - oldIt->second.byteSize) : 0;
 			if (oldIt->second.hBitmap)
 				DeleteObject(oldIt->second.hBitmap);
 			m_thumbnailCache.erase(oldIt);
@@ -723,6 +902,7 @@ void CPDFDocument::ClearThumbnailCache()
 	}
 	m_thumbnailCache.clear();
 	m_thumbnailCacheOrder.clear();
+	m_thumbnailCacheBytes = 0;
 }
 
 void CPDFDocument::InvalidatePageRenderCache(int pageNumber)
@@ -730,23 +910,25 @@ void CPDFDocument::InvalidatePageRenderCache(int pageNumber)
 	auto dlIt = m_displayLists.find(pageNumber);
 	if (dlIt != m_displayLists.end())
 	{
-		if (m_ctx && dlIt->second)
+		if (m_ctx && dlIt->second.first)
 		{
-			fz_drop_display_list(m_ctx, dlIt->second);
+			fz_drop_display_list(m_ctx, dlIt->second.first);
 		}
+		m_displayListOrder.erase(dlIt->second.second);
 		m_displayLists.erase(dlIt);
-		m_displayListOrder.remove(pageNumber);
 	}
 
 	for (auto it = m_pageCache.begin(); it != m_pageCache.end(); )
 	{
 		if (it->first.pageNumber == pageNumber)
 		{
+			m_pageCacheBytes = (m_pageCacheBytes >= it->second.byteSize) ?
+				(m_pageCacheBytes - it->second.byteSize) : 0;
 			if (it->second.hBitmap)
 			{
 				DeleteObject(it->second.hBitmap);
 			}
-			m_cacheOrder.remove(it->first);
+			m_cacheOrder.erase(it->second.orderIt);
 			it = m_pageCache.erase(it);
 		}
 		else
@@ -759,11 +941,13 @@ void CPDFDocument::InvalidatePageRenderCache(int pageNumber)
 	{
 		if (it->first.pageNumber == pageNumber)
 		{
+			m_thumbnailCacheBytes = (m_thumbnailCacheBytes >= it->second.byteSize) ?
+				(m_thumbnailCacheBytes - it->second.byteSize) : 0;
 			if (it->second.hBitmap)
 			{
 				DeleteObject(it->second.hBitmap);
 			}
-			m_thumbnailCacheOrder.remove(it->first);
+			m_thumbnailCacheOrder.erase(it->second.orderIt);
 			it = m_thumbnailCache.erase(it);
 		}
 		else
@@ -777,12 +961,13 @@ fz_display_list* CPDFDocument::GetDisplayList(int pageNumber)
 {
 	if (!m_ctx || !m_doc || pageNumber < 0 || pageNumber >= m_totalPages)
 		return nullptr;
+
+	m_storeDirty = true;
 	auto it = m_displayLists.find(pageNumber);
 	if (it != m_displayLists.end())
 	{
-		m_displayListOrder.remove(pageNumber);
-		m_displayListOrder.push_front(pageNumber);
-		return it->second;
+		m_displayListOrder.splice(m_displayListOrder.begin(), m_displayListOrder, it->second.second);
+		return it->second.first;
 	}
 
 	fz_page* page = nullptr;
@@ -807,14 +992,20 @@ fz_display_list* CPDFDocument::GetDisplayList(int pageNumber)
 	}
 	if (!list)
 		return nullptr;
-	m_displayLists[pageNumber] = list;
+
 	m_displayListOrder.push_front(pageNumber);
+	m_displayLists[pageNumber] = std::make_pair(list, m_displayListOrder.begin());
 	while ((int)m_displayListOrder.size() > DISPLAY_LIST_LIMIT)
 	{
-		int oldest = m_displayListOrder.back();
+		const int oldest = m_displayListOrder.back();
 		m_displayListOrder.pop_back();
-		fz_drop_display_list(m_ctx, m_displayLists[oldest]);
-		m_displayLists.erase(oldest);
+		auto oldIt = m_displayLists.find(oldest);
+		if (oldIt != m_displayLists.end())
+		{
+			if (oldIt->second.first)
+				fz_drop_display_list(m_ctx, oldIt->second.first);
+			m_displayLists.erase(oldIt);
+		}
 	}
 	return list;
 }
@@ -824,13 +1015,72 @@ void CPDFDocument::ClearDisplayLists()
 	if (m_ctx)
 	{
 		for (auto& entry : m_displayLists)
-			fz_drop_display_list(m_ctx, entry.second);
+		{
+			if (entry.second.first)
+				fz_drop_display_list(m_ctx, entry.second.first);
+		}
 	}
 	m_displayLists.clear();
 	m_displayListOrder.clear();
 }
 
-bool CPDFDocument::CachePageseBounds(const std::atomic<bool>* cancelled)
+void CPDFDocument::TouchActive()
+{
+	m_lastActiveTick = ::GetTickCount64();
+	m_storeDirty = true;
+}
+
+bool CPDFDocument::HasInactiveEvictableResources() const
+{
+	return !m_pageCache.empty() || !m_displayLists.empty() ||
+		!m_thumbnailCache.empty() || m_storeDirty;
+}
+
+void CPDFDocument::TrimInactiveCaches(bool trimThumbnails)
+{
+	ClearPageCache();
+	ClearDisplayLists();
+	if (trimThumbnails)
+		ClearThumbnailCache();
+
+	if (m_ctx)
+	{
+		fz_empty_store(m_ctx);
+		fz_shrink_store(m_ctx, 0);
+	}
+	m_storeDirty = false;
+}
+
+void CPDFDocument::SetSearchMatches(std::vector<SearchMatch> matches)
+{
+	m_searchMatches = std::move(matches);
+	RebuildSearchMatchPageIndex();
+}
+
+void CPDFDocument::RebuildSearchMatchPageIndex()
+{
+	m_searchMatchesByPage.clear();
+	if (m_totalPages <= 0)
+		return;
+
+	m_searchMatchesByPage.resize(m_totalPages);
+	for (size_t i = 0; i < m_searchMatches.size(); ++i)
+	{
+		const int pageNumber = m_searchMatches[i].pageNumber;
+		if (pageNumber >= 0 && pageNumber < m_totalPages)
+			m_searchMatchesByPage[pageNumber].push_back(static_cast<int>(i));
+	}
+}
+
+void CPDFDocument::ClearSearchState()
+{
+	m_searchMatches.clear();
+	m_searchMatchesByPage.clear();
+	m_currentMatchIndex = -1;
+	m_searchKeyword.Empty();
+}
+
+bool CPDFDocument::CachePagesBounds(const std::atomic<bool>* cancelled)
 {
 	if (!m_doc || !m_ctx || m_totalPages <= 0)
 	{
@@ -905,6 +1155,10 @@ bool CPDFDocument::CachePageseBounds(const std::atomic<bool>* cancelled)
 		m_pageBoundsCache[i].width = bounds.x1 - bounds.x0;
 		m_pageBoundsCache[i].height = bounds.y1 - bounds.y0;
 	}
+
+	// 初始扫描完所有页面尺寸后立即收缩解码池，避免大文档打开阶段驻留多余资源
+	fz_shrink_store(m_ctx, 0);
+	m_storeDirty = false;
 
 	m_pageBoundsCached = true;
 	RecalculateMaxPageWidth();

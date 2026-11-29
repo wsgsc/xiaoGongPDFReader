@@ -86,7 +86,7 @@ CAPTION "关于 小龚PDF阅读器"
 FONT 9, "MS Shell Dlg", 0, 0, 0x1
 BEGIN
     ICON            IDR_MAINFRAME,IDC_STATIC,14,14,20,20
-    LTEXT           "小龚PDF阅读器，版本 1.1",IDC_STATIC,42,19,114,8,SS_NOPREFIX
+    LTEXT           "小龚PDF阅读器，版本 1.2",IDC_STATIC,42,19,114,8,SS_NOPREFIX
     DEFPUSHBUTTON   "确定",IDOK,113,41,50,14,WS_GROUP
 END
 
@@ -253,8 +253,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,1,0,0
- PRODUCTVERSION 1,1,0,0
+ FILEVERSION 1,2,0,0
+ PRODUCTVERSION 1,2,0,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -271,12 +271,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "小龚PDF阅读器"
             VALUE "FileDescription", "小龚PDF阅读器"
-            VALUE "FileVersion", "1.1.0.0"
+            VALUE "FileVersion", "1.2.0.0"
             VALUE "InternalName", "XiaoGongPDF.exe"
             VALUE "LegalCopyright", "Copyright (C) 小龚PDF阅读器。保留所有权利。"
             VALUE "OriginalFilename", "XiaoGongPDF.exe"
             VALUE "ProductName", "小龚PDF阅读器"
-            VALUE "ProductVersion", "1.1.0.0"
+            VALUE "ProductVersion", "1.2.0.0"
         END
     END
     BLOCK "VarFileInfo"

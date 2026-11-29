@@ -25,7 +25,8 @@ BEGIN_MESSAGE_MAP(CModernTabCtrl, CTabCtrl)
 END_MESSAGE_MAP()
 
 CModernTabCtrl::CModernTabCtrl()
-	: m_hoverIndex(-1)
+	: m_dpi(XGP_BASE_DPI)
+	, m_hoverIndex(-1)
 	, m_closeHoverIndex(-1)
 	, m_bCloseButtonEnabled(TRUE)
 	, m_bTracking(FALSE)
@@ -43,82 +44,71 @@ CModernTabCtrl::CModernTabCtrl()
 	, m_lastEnsuredSel(-1)
 	, m_wheelRemainder(0)
 	, m_tabHeight(46)
-	, m_normalColor(RGB(240, 240, 240))      // 浅灰色背景
-	, m_hoverColor(RGB(230, 230, 230))       // 稍深的灰色（悬停）
-	, m_selectedColor(RGB(255, 255, 255))    // 白色（选中）
+	, m_normalColor(RGB(240, 240, 240))
+	, m_hoverColor(RGB(230, 230, 230))
+	, m_selectedColor(RGB(255, 255, 255))
 {
-	// 使用负值字高指定实际字符高度（与下方工具栏字号协调），并开启 ClearType 抗锯齿
-	VERIFY(m_font.CreateFont(
-		-15,                       // 字符高度 15px
-		0,
-		0,
-		0,
-		FW_NORMAL,
-		FALSE,
-		FALSE,
-		0,
-		DEFAULT_CHARSET,
-		OUT_DEFAULT_PRECIS,
-		CLIP_DEFAULT_PRECIS,
-		CLEARTYPE_QUALITY,
-		DEFAULT_PITCH | FF_SWISS,
-		_T("微软雅黑")));
-	VERIFY(m_selectedFont.CreateFont(
-		-15, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, 0,
-		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑")));
-	VERIFY(m_compactFont.CreateFont(
-		-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, 0,
-		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑")));
-	VERIFY(m_badgeFont.CreateFont(
-		-13, 0, 0, 0, FW_BOLD, FALSE, FALSE, 0,
-		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("Segoe UI")));
+	rebuildFonts();
 }
 
 CModernTabCtrl::~CModernTabCtrl()
 {
-	// 双重保护：如果OnDestroy没有清理，这里再清理一次
-	// 如果已经删除了，GetSafeHandle()会返回NULL，不会重复删除
+	releaseFonts();
+}
+
+void CModernTabCtrl::releaseFonts()
+{
 	if (m_font.GetSafeHandle())
-	{
 		m_font.DeleteObject();
-	}
 	if (m_selectedFont.GetSafeHandle())
-	{
 		m_selectedFont.DeleteObject();
-	}
 	if (m_compactFont.GetSafeHandle())
-	{
 		m_compactFont.DeleteObject();
-	}
 	if (m_badgeFont.GetSafeHandle())
-	{
 		m_badgeFont.DeleteObject();
-	}
+}
+
+void CModernTabCtrl::rebuildFonts()
+{
+	releaseFonts();
+	VERIFY(m_font.CreateFont(
+		-scalePx(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, 0,
+		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑")));
+	VERIFY(m_selectedFont.CreateFont(
+		-scalePx(15), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, 0,
+		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑")));
+	VERIFY(m_compactFont.CreateFont(
+		-scalePx(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, 0,
+		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("微软雅黑")));
+	VERIFY(m_badgeFont.CreateFont(
+		-scalePx(13), 0, 0, 0, FW_BOLD, FALSE, FALSE, 0,
+		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("Segoe UI")));
+}
+
+void CModernTabCtrl::OnDpiChanged(UINT dpi)
+{
+	const UINT nextDpi = dpi > 0 ? dpi : XGP_BASE_DPI;
+	if (m_dpi == nextDpi)
+		return;
+	const UINT prevDpi = m_dpi;
+	m_dpi = nextDpi;
+	if (prevDpi > 0 && m_scrollOffset > 0)
+		m_scrollOffset = ::MulDiv(m_scrollOffset, static_cast<int>(m_dpi), static_cast<int>(prevDpi));
+	rebuildFonts();
+	if (m_toolTip.GetSafeHwnd())
+		m_toolTip.SetMaxTipWidth(scalePx(640));
+	ClampScrollOffset();
+	if (GetSafeHwnd())
+		Invalidate(FALSE);
 }
 
 void CModernTabCtrl::OnDestroy()
 {
-	// 在窗口销毁时清理GDI资源（推荐做法）
-	if (m_font.GetSafeHandle())
-	{
-		m_font.DeleteObject();
-	}
-	if (m_selectedFont.GetSafeHandle())
-	{
-		m_selectedFont.DeleteObject();
-	}
-	if (m_compactFont.GetSafeHandle())
-	{
-		m_compactFont.DeleteObject();
-	}
-	if (m_badgeFont.GetSafeHandle())
-	{
-		m_badgeFont.DeleteObject();
-	}
-
+	releaseFonts();
 	CTabCtrl::OnDestroy();
 }
 
@@ -126,7 +116,7 @@ void CModernTabCtrl::EnableCloseButton(BOOL bEnable)
 {
 	m_bCloseButtonEnabled = bEnable;
 	if (GetSafeHwnd())
-		Invalidate();
+		Invalidate(FALSE);
 }
 
 void CModernTabCtrl::SetTabHeight(int height)
@@ -134,7 +124,6 @@ void CModernTabCtrl::SetTabHeight(int height)
 	m_tabHeight = height;
 	if (GetSafeHwnd())
 	{
-		// 更新控件高度
 		CWnd* pParent = GetParent();
 		if (pParent)
 		{
@@ -144,7 +133,7 @@ void CModernTabCtrl::SetTabHeight(int height)
 			rect.bottom = rect.top + m_tabHeight;
 			MoveWindow(&rect);
 		}
-		Invalidate();
+		Invalidate(FALSE);
 	}
 }
 
@@ -154,7 +143,7 @@ void CModernTabCtrl::SetColors(COLORREF normal, COLORREF hover, COLORREF selecte
 	m_hoverColor = hover;
 	m_selectedColor = selected;
 	if (GetSafeHwnd())
-		Invalidate();
+		Invalidate(FALSE);
 }
 
 void CModernTabCtrl::HideOverflowButtons()
@@ -169,8 +158,6 @@ void CModernTabCtrl::HideOverflowButtons()
 
 LRESULT CModernTabCtrl::OnSetCurSelMsg(WPARAM wParam, LPARAM lParam)
 {
-	// 原生 SysTabControl32 处理 TCM_SETCURSEL 时仅使内部按钮区域失效（不含底部 3px 选中蓝条），
-	// 且多标签溢出时坐标与自绘滚动偏移不一致，因此统一同步可视位置并整条无闪烁重绘。
 	const LRESULT prevSel = DefWindowProc(TCM_SETCURSEL, wParam, lParam);
 	const int curSel = static_cast<int>(DefWindowProc(TCM_GETCURSEL, 0, 0));
 	m_lastEnsuredSel = curSel;
@@ -180,9 +167,8 @@ LRESULT CModernTabCtrl::OnSetCurSelMsg(WPARAM wParam, LPARAM lParam)
 	return prevSel;
 }
 
-BOOL CModernTabCtrl::OnEraseBkgnd(CDC* pDC)
+BOOL CModernTabCtrl::OnEraseBkgnd(CDC*)
 {
-	// 自己处理背景绘制，避免闪烁
 	return TRUE;
 }
 
@@ -196,7 +182,9 @@ void CModernTabCtrl::OnPaint()
 	if (clientRect.Width() <= 0 || clientRect.Height() <= 0)
 		return;
 
-	// 双缓冲绘制，避免闪烁
+	if (!m_font.GetSafeHandle())
+		rebuildFonts();
+
 	CDC memDC;
 	if (!memDC.CreateCompatibleDC(&dcPaint))
 		return;
@@ -216,10 +204,8 @@ void CModernTabCtrl::OnPaint()
 		return;
 	}
 
-	// 绘制背景
 	memDC.FillSolidRect(clientRect, m_normalColor);
 
-	// 获取标签数量
 	int tabCount = GetItemCount();
 	int curSel = GetCurSel();
 	if (!m_tabReordering && curSel != m_lastEnsuredSel)
@@ -236,7 +222,6 @@ void CModernTabCtrl::OnPaint()
 	const int savedDC = memDC.SaveDC();
 	memDC.IntersectClipRect(0, 0, viewportWidth, clientRect.Height());
 
-	// 先绘制未选中的标签页
 	for (int i = 0; i < tabCount; i++)
 	{
 		if (i != curSel)
@@ -249,7 +234,6 @@ void CModernTabCtrl::OnPaint()
 		}
 	}
 
-	// 最后绘制选中的标签页（在最上层；若正在拖拽排序则平滑跟随鼠标水平位置）
 	if (curSel >= 0 && curSel < tabCount)
 	{
 		CRect tabRect = GetTabRect(curSel);
@@ -269,10 +253,8 @@ void CModernTabCtrl::OnPaint()
 	if (savedDC != 0)
 		memDC.RestoreDC(savedDC);
 
-	// 复制到屏幕
 	dcPaint.BitBlt(0, 0, clientRect.Width(), clientRect.Height(), &memDC, 0, 0, SRCCOPY);
 
-	// 清理：必须恢复原来的bitmap，然后显式删除GDI对象
 	memDC.SelectObject(pOldBitmap);
 	memBitmap.DeleteObject();
 	memDC.DeleteDC();
@@ -282,7 +264,6 @@ void CModernTabCtrl::DrawTab(CDC* pDC, int index, CRect rect, BOOL isSelected, B
 {
 	const CRect rawTabRect = rect;
 	const bool dark = GetRValue(m_normalColor) < 100;
-	// 根据状态选择背景色
 	COLORREF bgColor;
 	if (isSelected)
 		bgColor = m_selectedColor;
@@ -291,7 +272,6 @@ void CModernTabCtrl::DrawTab(CDC* pDC, int index, CRect rect, BOOL isSelected, B
 	else
 		bgColor = dark ? RGB(51, 55, 61) : RGB(244, 248, 254);
 
-	// 绘制圆角矩形背景
 	CPen pen;
 	pen.CreatePen(PS_SOLID, 1, isSelected ?
 		(dark ? RGB(73, 79, 85) : RGB(216, 228, 250)) :
@@ -302,24 +282,22 @@ void CModernTabCtrl::DrawTab(CDC* pDC, int index, CRect rect, BOOL isSelected, B
 	brush.CreateSolidBrush(bgColor);
 	CBrush* pOldBrush = pDC->SelectObject(&brush);
 
-	// 调整矩形以创建间隔
-	rect.DeflateRect(3, 3, 3, 0);
+	const int gap = scalePx(3);
+	rect.DeflateRect(gap, gap, gap, 0);
 
-	// 绘制圆角矩形（上方圆角）
-	pDC->RoundRect(rect, CPoint(9, 9));
+	const int roundCorner = scalePx(9);
+	pDC->RoundRect(rect, CPoint(roundCorner, roundCorner));
 
-	// 恢复原来的GDI对象（让MFC自动清理pen和brush）
 	pDC->SelectObject(pOldBrush);
 	pDC->SelectObject(pOldPen);
 
-	// Selected tabs use a blue underline.
 	if (isSelected)
 	{
-		pDC->FillSolidRect(rect.left + 3, rect.bottom - 3, rect.Width() - 6, 3,
+		const int underlineH = max(2, scalePx(3));
+		pDC->FillSolidRect(rect.left + gap, rect.bottom - underlineH, rect.Width() - gap * 2, underlineH,
 			dark ? RGB(94, 158, 249) : RGB(26, 119, 244));
 	}
 
-	// 获取标签文本
 	TCHAR szText[256] = { 0 };
 	TCITEM tci = {};
 	tci.mask = TCIF_TEXT;
@@ -328,19 +306,18 @@ void CModernTabCtrl::DrawTab(CDC* pDC, int index, CRect rect, BOOL isSelected, B
 	if (!GetItem(index, &tci))
 		szText[0] = _T('\0');
 
-	const bool compact = rawTabRect.Width() < 145;
+	const bool compact = rawTabRect.Width() < scalePx(145);
 	const BOOL showCloseBtn = IsCloseButtonVisible(index);
 	const CRect closeRect = GetCloseButtonRectForTabRect(rawTabRect);
 
-	// 绘制圆角蓝底 PDF 图标角标（20x20，紧凑模式 18x18）
-	const int iconSize = compact ? 18 : 20;
-	const int iconLeft = rect.left + (compact ? 7 : 10);
+	const int iconSize = scalePx(compact ? 18 : 20);
+	const int iconLeft = rect.left + scalePx(compact ? 7 : 10);
 	CRect iconRect(iconLeft, rect.top + (rect.Height() - iconSize) / 2,
 		iconLeft + iconSize, rect.top + (rect.Height() + iconSize) / 2);
 	{
 		Gdiplus::Graphics graphics(pDC->GetSafeHdc());
 		graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-		const Gdiplus::REAL r = 4.0f;
+		const Gdiplus::REAL r = DpiScaleF(4.0f, m_dpi);
 		const Gdiplus::REAL d = r * 2.0f;
 		Gdiplus::RectF badgeRf(
 			static_cast<Gdiplus::REAL>(iconRect.left),
@@ -361,13 +338,12 @@ void CModernTabCtrl::DrawTab(CDC* pDC, int index, CRect rect, BOOL isSelected, B
 	pDC->SetTextColor(RGB(255, 255, 255));
 	pDC->DrawText(_T("P"), iconRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-	// 计算文件名区域：非激活且未悬停的标签不预留关闭按钮空白，尽可能完整展示文件名
 	CRect textRect = rect;
-	textRect.left = iconRect.right + (compact ? 6 : 8);
+	textRect.left = iconRect.right + scalePx(compact ? 6 : 8);
 	if (showCloseBtn)
-		textRect.right = closeRect.left - 4;
+		textRect.right = closeRect.left - scalePx(4);
 	else
-		textRect.right = rect.right - 8;
+		textRect.right = rect.right - scalePx(8);
 
 	pDC->SelectObject(compact ? &m_compactFont : (isSelected ? &m_selectedFont : &m_font));
 	pDC->SetTextColor(dark ? RGB(226, 231, 235) :
@@ -379,7 +355,6 @@ void CModernTabCtrl::DrawTab(CDC* pDC, int index, CRect rect, BOOL isSelected, B
 		DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 	pDC->SelectObject(pOldFont);
 
-	// 绘制关闭按钮
 	if (showCloseBtn)
 	{
 		BOOL isCloseHovered = (!m_tabReordering && index == m_closeHoverIndex);
@@ -389,12 +364,11 @@ void CModernTabCtrl::DrawTab(CDC* pDC, int index, CRect rect, BOOL isSelected, B
 
 void CModernTabCtrl::DrawCloseButton(CDC* pDC, CRect rect, BOOL isHovered)
 {
-	// 悬停时绘制圆角红色背景
 	if (isHovered)
 	{
 		Gdiplus::Graphics graphics(pDC->GetSafeHdc());
 		graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-		const Gdiplus::REAL r = 4.0f;
+		const Gdiplus::REAL r = DpiScaleF(4.0f, m_dpi);
 		const Gdiplus::REAL d = r * 2.0f;
 		Gdiplus::RectF rf(
 			static_cast<Gdiplus::REAL>(rect.left),
@@ -411,14 +385,13 @@ void CModernTabCtrl::DrawCloseButton(CDC* pDC, CRect rect, BOOL isHovered)
 		graphics.FillPath(&brush, &path);
 	}
 
-	// 绘制抗锯齿 × 符号
 	Gdiplus::Graphics graphics(pDC->GetSafeHdc());
 	graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 	const COLORREF lineColor = isHovered ? RGB(255, 255, 255) :
 		(GetRValue(m_normalColor) < 100 ? RGB(190, 198, 205) : RGB(96, 106, 118));
 	Gdiplus::Pen pen(Gdiplus::Color(255,
-		GetRValue(lineColor), GetGValue(lineColor), GetBValue(lineColor)), 1.6f);
-	const Gdiplus::REAL margin = rect.Width() <= 16 ? 4.5f : 5.0f;
+		GetRValue(lineColor), GetGValue(lineColor), GetBValue(lineColor)), DpiScaleF(1.6f, m_dpi));
+	const Gdiplus::REAL margin = DpiScaleF(rect.Width() <= scalePx(16) ? 4.5f : 5.0f, m_dpi);
 	graphics.DrawLine(&pen,
 		static_cast<Gdiplus::REAL>(rect.left) + margin,
 		static_cast<Gdiplus::REAL>(rect.top) + margin,
@@ -433,12 +406,13 @@ void CModernTabCtrl::DrawCloseButton(CDC* pDC, CRect rect, BOOL isHovered)
 
 CRect CModernTabCtrl::GetCloseButtonRectForTabRect(const CRect& tabRect) const
 {
-	const bool compact = tabRect.Width() < 145;
-	const int btnSize = compact ? 16 : 18;
-	const int contentTop = tabRect.top + 3;
-	const int contentHeight = max(btnSize, tabRect.Height() - 3);
+	const bool compact = tabRect.Width() < scalePx(145);
+	const int btnSize = scalePx(compact ? 16 : 18);
+	const int topGap = scalePx(3);
+	const int contentTop = tabRect.top + topGap;
+	const int contentHeight = max(btnSize, tabRect.Height() - topGap);
 	const int top = contentTop + (contentHeight - btnSize) / 2;
-	const int rightMargin = compact ? 7 : 9;
+	const int rightMargin = scalePx(compact ? 7 : 9);
 	return CRect(tabRect.right - rightMargin - btnSize, top,
 		tabRect.right - rightMargin, top + btnSize);
 }
@@ -455,21 +429,25 @@ BOOL CModernTabCtrl::IsCloseButtonVisible(int index)
 
 int CModernTabCtrl::GetTabsViewportWidth(int clientWidth) const
 {
-	if (clientWidth <= BLANK_DRAG_RESERVE + MIN_TAB_WIDTH)
+	const int reserve = scalePx(BLANK_DRAG_RESERVE);
+	const int minTabW = scalePx(MIN_TAB_WIDTH);
+	if (clientWidth <= reserve + minTabW)
 		return max(1, clientWidth);
-	return clientWidth - BLANK_DRAG_RESERVE;
+	return clientWidth - reserve;
 }
 
 int CModernTabCtrl::CalculateTabWidth(int availableWidth, int tabCount) const
 {
+	const int minTabW = scalePx(MIN_TAB_WIDTH);
+	const int maxTabW = scalePx(MAX_TAB_WIDTH);
 	if (tabCount <= 0)
-		return MAX_TAB_WIDTH;
+		return maxTabW;
 	const int usableWidth = GetTabsViewportWidth(availableWidth);
 	int tabWidth = usableWidth / tabCount;
-	if (tabWidth > MAX_TAB_WIDTH)
-		tabWidth = MAX_TAB_WIDTH;
-	if (tabWidth < MIN_TAB_WIDTH)
-		tabWidth = MIN_TAB_WIDTH;
+	if (tabWidth > maxTabW)
+		tabWidth = maxTabW;
+	if (tabWidth < minTabW)
+		tabWidth = minTabW;
 	return tabWidth;
 }
 
@@ -593,7 +571,7 @@ void CModernTabCtrl::UpdateHoverToolTip()
 	{
 		if (!m_toolTip.Create(this, TTS_ALWAYSTIP | TTS_NOPREFIX))
 			return;
-		m_toolTip.SetMaxTipWidth(640);
+		m_toolTip.SetMaxTipWidth(scalePx(640));
 		m_toolTip.AddTool(this, tipText);
 	}
 
@@ -672,12 +650,11 @@ void CModernTabCtrl::OnMouseMove(UINT nFlags, CPoint point)
 		}
 		else if (m_tabPressedIndex >= 0)
 		{
-			// 按在标签页上时：仅执行标签左右拖拽排序（绝不拖动主窗口）
 			const int tabCount = GetItemCount();
 			if (tabCount > 1)
 			{
 				const int dxClient = point.x - m_tabPressClientPt.x;
-				if (m_tabReordering || abs(dxClient) >= 6)
+				if (m_tabReordering || abs(dxClient) >= scalePx(6))
 				{
 					if (!m_tabReordering)
 					{
@@ -710,24 +687,24 @@ void CModernTabCtrl::OnMouseMove(UINT nFlags, CPoint point)
 					const int viewportWidth = GetTabsViewportWidth(clientRect.Width());
 					const int tabWidth = max(1, CalculateTabWidth(clientRect.Width(), tabCount));
 
-					// 标签溢出时靠近左右边缘自动平滑滚屏
-					const int edgeZone = 28;
+					const int edgeZone = scalePx(28);
+					const int scrollStep = scalePx(16);
 					if (point.x < edgeZone && m_scrollOffset > 0)
 					{
-						m_scrollOffset = max(0, m_scrollOffset - 16);
+						m_scrollOffset = max(0, m_scrollOffset - scrollStep);
 					}
 					else if (point.x > viewportWidth - edgeZone)
 					{
 						const int maxScroll = GetMaxScrollOffset();
 						if (m_scrollOffset < maxScroll)
-							m_scrollOffset = min(maxScroll, m_scrollOffset + 16);
+							m_scrollOffset = min(maxScroll, m_scrollOffset + scrollStep);
 					}
 
 					const int stripRight = min(viewportWidth, tabCount * tabWidth);
 					const int maxLeft = max(0, stripRight - tabWidth);
 					const int visualLeft = max(0, min(m_dragCursorClientX - m_dragGrabOffsetX, maxLeft));
 					const int draggedCenter = visualLeft + tabWidth / 2;
-					const int hysteresis = max(8, tabWidth / 8);
+					const int hysteresis = max(scalePx(8), tabWidth / 8);
 
 					while (m_tabPressedIndex + 1 < tabCount)
 					{
@@ -759,12 +736,12 @@ void CModernTabCtrl::OnMouseMove(UINT nFlags, CPoint point)
 		}
 		else
 		{
-			// 按在标签栏空白区域时：拖动主窗口
 			CPoint cursor;
 			::GetCursorPos(&cursor);
 			const int dx = cursor.x - m_tabDragStartScreen.x;
 			const int dy = cursor.y - m_tabDragStartScreen.y;
-			if (m_tabDragging || dx * dx + dy * dy >= 25)
+			const int wndDragThresh = scalePx(5);
+			if (m_tabDragging || dx * dx + dy * dy >= wndDragThresh * wndDragThresh)
 			{
 				if (!m_tabDragging)
 				{
@@ -797,7 +774,7 @@ void CModernTabCtrl::OnMouseMove(UINT nFlags, CPoint point)
 			}
 		}
 	}
-	// 开始跟踪鼠标离开事件
+
 	if (!m_bTracking)
 	{
 		TRACKMOUSEEVENT tme;
@@ -808,7 +785,6 @@ void CModernTabCtrl::OnMouseMove(UINT nFlags, CPoint point)
 		m_bTracking = TRUE;
 	}
 
-	// 检测鼠标在哪个标签页上
 	int oldHoverIndex = m_hoverIndex;
 	int oldCloseHoverIndex = m_closeHoverIndex;
 	m_hoverIndex = -1;
@@ -821,8 +797,6 @@ void CModernTabCtrl::OnMouseMove(UINT nFlags, CPoint point)
 		if (tabRect.PtInRect(point))
 		{
 			m_hoverIndex = i;
-
-			// 检查是否在关闭按钮上
 			if (IsCloseButtonVisible(i))
 			{
 				CRect closeRect = GetCloseButtonRect(i);
@@ -835,7 +809,6 @@ void CModernTabCtrl::OnMouseMove(UINT nFlags, CPoint point)
 		}
 	}
 
-	// 如果悬停状态改变，更新提示并重绘
 	if (oldHoverIndex != m_hoverIndex || oldCloseHoverIndex != m_closeHoverIndex)
 	{
 		UpdateHoverToolTip();
@@ -895,7 +868,6 @@ void CModernTabCtrl::OnMouseLeave()
 {
 	m_bTracking = FALSE;
 
-	// 清除悬停状态
 	if (m_hoverIndex != -1 || m_closeHoverIndex != -1)
 	{
 		m_hoverIndex = -1;
@@ -907,10 +879,9 @@ void CModernTabCtrl::OnMouseLeave()
 	CTabCtrl::OnMouseLeave();
 }
 
-void CModernTabCtrl::OnLButtonDown(UINT nFlags, CPoint point)
+void CModernTabCtrl::OnLButtonDown(UINT /*nFlags*/, CPoint point)
 {
 	ResetDragState();
-	// 检查是否点击了关闭按钮
 	int closeIndex = -1;
 	if (m_bCloseButtonEnabled)
 	{
@@ -949,7 +920,7 @@ void CModernTabCtrl::OnLButtonDown(UINT nFlags, CPoint point)
 	SetCapture();
 }
 
-void CModernTabCtrl::OnLButtonUp(UINT nFlags, CPoint point)
+void CModernTabCtrl::OnLButtonUp(UINT /*nFlags*/, CPoint point)
 {
 	const BOOL wasDragging = m_tabDragging || m_tabReordering;
 	const BOOL wasReordering = m_tabReordering;
@@ -1012,7 +983,6 @@ void CModernTabCtrl::OnMButtonUp(UINT /*nFlags*/, CPoint point)
 
 void CModernTabCtrl::OnRButtonDown(UINT /*nFlags*/, CPoint /*point*/)
 {
-	// 拦截默认右键按下行为，统一在右键抬起时弹出标签菜单
 }
 
 void CModernTabCtrl::OnRButtonUp(UINT /*nFlags*/, CPoint point)

@@ -3,6 +3,7 @@
 #include <shlwapi.h>
 #include "XiaoGongPDF.h"
 #include "PDFViewCtrl.h"
+#include "ReadingSessionStore.h"
 #include "XiaoGongPDFDlg.h"
 
 #ifdef _DEBUG
@@ -75,6 +76,11 @@ CPDFViewCtrl::~CPDFViewCtrl()
 	delete m_pWelcomeBitmap;
 	if (m_pWelcomeStream)
 		m_pWelcomeStream->Release();
+	releaseWelcomeFonts();
+}
+
+void CPDFViewCtrl::releaseWelcomeFonts()
+{
 	if (m_welcomeTitleFont.GetSafeHandle())
 		m_welcomeTitleFont.DeleteObject();
 	if (m_welcomeBtnFont.GetSafeHandle())
@@ -87,6 +93,17 @@ CPDFViewCtrl::~CPDFViewCtrl()
 		m_welcomeItemPathFont.DeleteObject();
 	if (m_welcomeBadgeFont.GetSafeHandle())
 		m_welcomeBadgeFont.DeleteObject();
+}
+
+void CPDFViewCtrl::OnDpiChanged(UINT dpi)
+{
+	const UINT nextDpi = dpi > 0 ? dpi : XGP_BASE_DPI;
+	if (m_dpi == nextDpi)
+		return;
+	m_dpi = nextDpi;
+	releaseWelcomeFonts();
+	if (GetSafeHwnd())
+		Invalidate(FALSE);
 }
 
 bool CPDFViewCtrl::isWelcomePageActive() const
@@ -104,12 +121,12 @@ void CPDFViewCtrl::ensureWelcomeFonts()
 			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
 			CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
 	};
-	createUiFont(m_welcomeTitleFont, -24, FW_BOLD, _T("微软雅黑"));
-	createUiFont(m_welcomeBtnFont, -15, FW_MEDIUM, _T("微软雅黑"));
-	createUiFont(m_welcomeSectionFont, -13, FW_MEDIUM, _T("微软雅黑"));
-	createUiFont(m_welcomeItemTitleFont, -14, FW_MEDIUM, _T("微软雅黑"));
-	createUiFont(m_welcomeItemPathFont, -12, FW_NORMAL, _T("微软雅黑"));
-	createUiFont(m_welcomeBadgeFont, -12, FW_BOLD, _T("Segoe UI"));
+	createUiFont(m_welcomeTitleFont, -DpiScale(24, m_dpi), FW_BOLD, _T("微软雅黑"));
+	createUiFont(m_welcomeBtnFont, -DpiScale(15, m_dpi), FW_MEDIUM, _T("微软雅黑"));
+	createUiFont(m_welcomeSectionFont, -DpiScale(13, m_dpi), FW_MEDIUM, _T("微软雅黑"));
+	createUiFont(m_welcomeItemTitleFont, -DpiScale(14, m_dpi), FW_MEDIUM, _T("微软雅黑"));
+	createUiFont(m_welcomeItemPathFont, -DpiScale(12, m_dpi), FW_NORMAL, _T("微软雅黑"));
+	createUiFont(m_welcomeBadgeFont, -DpiScale(12, m_dpi), FW_BOLD, _T("Segoe UI"));
 }
 
 void CPDFViewCtrl::hitTestWelcomePage(CPoint point, WelcomeHitTarget& outTarget, int& outIndex) const
@@ -155,7 +172,10 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 	m_recentRowRects.clear();
 	m_recentRemoveRects.clear();
 
-	if (clientRect.Width() <= 40 || clientRect.Height() <= 80)
+	auto S = [this](int px) { return DpiScale(px, m_dpi); };
+	auto SF = [this](float px) { return DpiScaleF(px, m_dpi); };
+
+	if (clientRect.Width() <= S(40) || clientRect.Height() <= S(80))
 		return;
 
 	ensureWelcomeFonts();
@@ -191,40 +211,40 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 		}
 	}
 
-	const bool dark = (m_readingMode == READING_NIGHT);
-	const std::vector<CString>& recentFiles = m_pParentDlg->m_recentFiles;
+	const bool dark = IsDarkReadingMode(m_readingMode);
+	const std::vector<CString>& recentFiles = m_pParentDlg->GetRecentFiles();
 	const bool hasRecent = !recentFiles.empty();
 
-	const int openBtnWidth = 206;
-	const int openBtnHeight = 40;
-	const int rowHeight = 48;
-	const int headerHeight = 36;
-	const int cardBottomPad = 8;
+	const int openBtnWidth = S(206);
+	const int openBtnHeight = S(40);
+	const int rowHeight = S(48);
+	const int headerHeight = S(36);
+	const int cardBottomPad = S(8);
 
 	// 计算英雄插画与最近文件卡片的自适应高度，确保小窗口与大屏均垂直居中且不重叠
 	int heroHeight = hasRecent ?
-		max(116, min(205, static_cast<int>(clientRect.Height() * 0.30))) :
-		max(160, min(340, static_cast<int>(clientRect.Height() * 0.50)));
+		max(S(116), min(S(205), static_cast<int>(clientRect.Height() * 0.30))) :
+		max(S(160), min(S(340), static_cast<int>(clientRect.Height() * 0.50)));
 
 	int visibleRecentCount = 0;
 	if (hasRecent)
 	{
-		const int reservedHeight = heroHeight + 12 + openBtnHeight + 18 + headerHeight + cardBottomPad + 32;
+		const int reservedHeight = heroHeight + S(12) + openBtnHeight + S(18) + headerHeight + cardBottomPad + S(32);
 		const int maxRowsByHeight = max(1, (clientRect.Height() - reservedHeight) / rowHeight);
 		visibleRecentCount = min(static_cast<int>(recentFiles.size()), min(6, maxRowsByHeight));
 	}
 
 	const int cardHeight = (visibleRecentCount > 0) ?
 		(headerHeight + visibleRecentCount * rowHeight + cardBottomPad) : 0;
-	const int totalBlockHeight = heroHeight + 12 + openBtnHeight +
-		(cardHeight > 0 ? (18 + cardHeight) : 0);
-	int curY = max(12, (clientRect.Height() - totalBlockHeight) / 2);
+	const int totalBlockHeight = heroHeight + S(12) + openBtnHeight +
+		(cardHeight > 0 ? (S(18) + cardHeight) : 0);
+	int curY = max(S(12), (clientRect.Height() - totalBlockHeight) / 2);
 
 	Gdiplus::Graphics graphics(dc.GetSafeHdc());
 	graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 	graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
 
-	// 1. 绘制品牌插画与标题（夜间模式下裁切插画主体并用浅色绘制标题，保证深色背景清晰可读）
+	// 1. 绘制品牌插画与标题（深色模式下裁切插画主体并用浅色绘制标题，保证深色背景清晰可读）
 	if (m_pWelcomeBitmap)
 	{
 		const int bmpW = static_cast<int>(m_pWelcomeBitmap->GetWidth());
@@ -235,8 +255,8 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 			const int srcY = 56;
 			const int srcW = 576;
 			const int srcH = 610;
-			const int mascotMaxH = max(64, heroHeight - 58);
-			const double scale = min(static_cast<double>(clientRect.Width() - 40) / srcW,
+			const int mascotMaxH = max(S(64), heroHeight - S(58));
+			const double scale = min(static_cast<double>(clientRect.Width() - S(40)) / srcW,
 				static_cast<double>(mascotMaxH) / srcH);
 			const int drawW = max(1, static_cast<int>(srcW * scale));
 			const int drawH = max(1, static_cast<int>(srcH * scale));
@@ -247,12 +267,12 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 			dc.SetBkMode(TRANSPARENT);
 			CFont* pOldFont = dc.SelectObject(&m_welcomeTitleFont);
 			dc.SetTextColor(RGB(230, 235, 240));
-			CRect titleRect(20, curY + drawH + 4, clientRect.Width() - 20, curY + drawH + 34);
+			CRect titleRect(S(20), curY + drawH + S(4), clientRect.Width() - S(20), curY + drawH + S(34));
 			dc.DrawText(_T("小龚PDF阅读器"), &titleRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
 			dc.SelectObject(&m_welcomeSectionFont);
 			dc.SetTextColor(RGB(154, 164, 176));
-			CRect subRect(20, curY + drawH + 34, clientRect.Width() - 20, curY + heroHeight);
+			CRect subRect(S(20), curY + drawH + S(34), clientRect.Width() - S(20), curY + heroHeight);
 			dc.DrawText(_T("将 PDF 文件拖到此处，或点击下方按钮打开"), &subRect,
 				DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 			dc.SelectObject(pOldFont);
@@ -271,8 +291,9 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 				srcW = bmpW - 420;
 				srcH = bmpH - 90;
 			}
-			const double scale = min(1.0, min(
-				static_cast<double>(clientRect.Width() - 32) / srcW,
+			const double maxDpiScale = max(1.0, static_cast<double>(m_dpi) / XGP_BASE_DPI);
+			const double scale = min(maxDpiScale, min(
+				static_cast<double>(clientRect.Width() - S(32)) / srcW,
 				static_cast<double>(heroHeight) / srcH));
 			const int drawW = max(1, static_cast<int>(srcW * scale));
 			const int drawH = max(1, static_cast<int>(srcH * scale));
@@ -282,7 +303,7 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 				srcX, srcY, srcW, srcH, Gdiplus::UnitPixel);
 		}
 	}
-	curY += heroHeight + 12;
+	curY += heroHeight + S(12);
 
 	// 2. 绘制主操作按钮：“打开 PDF 文件 (Ctrl+O)”
 	m_openBtnRect.SetRect(
@@ -292,7 +313,7 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 		curY + openBtnHeight);
 	const bool openHovered = (m_welcomeHoverTarget == WELCOME_HIT_OPEN_BTN);
 	const COLORREF openFill = openHovered ? RGB(21, 105, 214) : RGB(29, 124, 243);
-	fillRoundRectGdiPlus(graphics, m_openBtnRect, 8.0f, openFill, openFill, false);
+	fillRoundRectGdiPlus(graphics, m_openBtnRect, SF(8.0f), openFill, openFill, false);
 
 	dc.SetBkMode(TRANSPARENT);
 	CFont* pOldFont = dc.SelectObject(&m_welcomeBtnFont);
@@ -304,28 +325,28 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 	// 3. 绘制“最近打开”文件面板
 	if (visibleRecentCount > 0)
 	{
-		curY += 18;
-		const int cardWidth = min(640, max(300, clientRect.Width() - 48));
+		curY += S(18);
+		const int cardWidth = min(S(640), max(S(300), clientRect.Width() - S(48)));
 		const int cardLeft = (clientRect.Width() - cardWidth) / 2;
 		CRect cardRect(cardLeft, curY, cardLeft + cardWidth, curY + cardHeight);
 
 		const COLORREF cardBg = dark ? RGB(39, 43, 48) : RGB(255, 255, 255);
 		const COLORREF cardBorder = dark ? RGB(62, 68, 76) : RGB(214, 226, 245);
-		fillRoundRectGdiPlus(graphics, cardRect, 10.0f, cardBg, cardBorder, true);
+		fillRoundRectGdiPlus(graphics, cardRect, SF(10.0f), cardBg, cardBorder, true);
 
 		// 标题栏：“最近打开” + “清空记录”
-		CRect headerTitleRect(cardRect.left + 16, cardRect.top + 4,
-			cardRect.right - 96, cardRect.top + headerHeight);
+		CRect headerTitleRect(cardRect.left + S(16), cardRect.top + S(4),
+			cardRect.right - S(96), cardRect.top + headerHeight);
 		dc.SelectObject(&m_welcomeSectionFont);
 		dc.SetTextColor(dark ? RGB(166, 176, 188) : RGB(95, 108, 125));
 		dc.DrawText(_T("最近打开"), &headerTitleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-		m_clearRecentRect.SetRect(cardRect.right - 84, cardRect.top + 6,
-			cardRect.right - 12, cardRect.top + headerHeight - 4);
+		m_clearRecentRect.SetRect(cardRect.right - S(84), cardRect.top + S(6),
+			cardRect.right - S(12), cardRect.top + headerHeight - S(4));
 		const bool clearHovered = (m_welcomeHoverTarget == WELCOME_HIT_CLEAR_BTN);
 		if (clearHovered)
 		{
-			fillRoundRectGdiPlus(graphics, m_clearRecentRect, 5.0f,
+			fillRoundRectGdiPlus(graphics, m_clearRecentRect, SF(5.0f),
 				dark ? RGB(56, 62, 70) : RGB(236, 243, 254), 0, false);
 		}
 		dc.SetTextColor(clearHovered ?
@@ -333,7 +354,6 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 			(dark ? RGB(145, 155, 166) : RGB(118, 130, 145)));
 		dc.DrawText(_T("清空记录"), &m_clearRecentRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-		CWinApp* pApp = AfxGetApp();
 		m_recentRowRects.reserve(visibleRecentCount);
 		m_recentRemoveRects.reserve(visibleRecentCount);
 
@@ -341,7 +361,7 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 		{
 			const CString& fullPath = recentFiles[i];
 			const int rowTop = cardRect.top + headerHeight + i * rowHeight;
-			CRect rowRect(cardRect.left + 8, rowTop, cardRect.right - 8, rowTop + rowHeight - 2);
+			CRect rowRect(cardRect.left + S(8), rowTop, cardRect.right - S(8), rowTop + rowHeight - S(2));
 			m_recentRowRects.push_back(rowRect);
 
 			const bool rowHovered =
@@ -353,70 +373,71 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 
 			if (rowHovered)
 			{
-				fillRoundRectGdiPlus(graphics, rowRect, 7.0f,
+				fillRoundRectGdiPlus(graphics, rowRect, SF(7.0f),
 					dark ? RGB(52, 59, 67) : RGB(236, 244, 255), 0, false);
 			}
 
 			// 左侧蓝色圆角 P 角标
-			CRect iconRect(rowRect.left + 10, rowRect.top + (rowRect.Height() - 26) / 2,
-				rowRect.left + 36, rowRect.top + (rowRect.Height() + 26) / 2);
-			fillRoundRectGdiPlus(graphics, iconRect, 5.0f, RGB(29, 124, 243), 0, false);
+			const int badgeSz = S(26);
+			CRect iconRect(rowRect.left + S(10), rowRect.top + (rowRect.Height() - badgeSz) / 2,
+				rowRect.left + S(10) + badgeSz, rowRect.top + (rowRect.Height() + badgeSz) / 2);
+			fillRoundRectGdiPlus(graphics, iconRect, SF(5.0f), RGB(29, 124, 243), 0, false);
 			dc.SelectObject(&m_welcomeBadgeFont);
 			dc.SetTextColor(RGB(255, 255, 255));
 			dc.DrawText(_T("P"), &iconRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
 			// 右侧移除按钮（仅悬停该行时显示）
 			CRect removeRect(0, 0, 0, 0);
-			int rightLimit = rowRect.right - 12;
+			int rightLimit = rowRect.right - S(12);
 			if (rowHovered)
 			{
-				const int btnSize = 22;
-				removeRect.SetRect(rowRect.right - 10 - btnSize,
+				const int btnSize = S(22);
+				removeRect.SetRect(rowRect.right - S(10) - btnSize,
 					rowRect.top + (rowRect.Height() - btnSize) / 2,
-					rowRect.right - 10,
+					rowRect.right - S(10),
 					rowRect.top + (rowRect.Height() + btnSize) / 2);
 				if (removeHovered)
 				{
-					fillRoundRectGdiPlus(graphics, removeRect, 4.0f,
+					fillRoundRectGdiPlus(graphics, removeRect, SF(4.0f),
 						RGB(232, 38, 51), 0, false);
 				}
 				const COLORREF xColor = removeHovered ? RGB(255, 255, 255) :
 					(dark ? RGB(180, 188, 198) : RGB(110, 122, 136));
 				Gdiplus::Pen xPen(Gdiplus::Color(255,
-					GetRValue(xColor), GetGValue(xColor), GetBValue(xColor)), 1.6f);
+					GetRValue(xColor), GetGValue(xColor), GetBValue(xColor)), SF(1.6f));
+				const float pad = SF(6.0f);
 				graphics.DrawLine(&xPen,
-					static_cast<Gdiplus::REAL>(removeRect.left + 6),
-					static_cast<Gdiplus::REAL>(removeRect.top + 6),
-					static_cast<Gdiplus::REAL>(removeRect.right - 6),
-					static_cast<Gdiplus::REAL>(removeRect.bottom - 6));
+					static_cast<Gdiplus::REAL>(removeRect.left) + pad,
+					static_cast<Gdiplus::REAL>(removeRect.top) + pad,
+					static_cast<Gdiplus::REAL>(removeRect.right) - pad,
+					static_cast<Gdiplus::REAL>(removeRect.bottom) - pad);
 				graphics.DrawLine(&xPen,
-					static_cast<Gdiplus::REAL>(removeRect.right - 6),
-					static_cast<Gdiplus::REAL>(removeRect.top + 6),
-					static_cast<Gdiplus::REAL>(removeRect.left + 6),
-					static_cast<Gdiplus::REAL>(removeRect.bottom - 6));
-				rightLimit = removeRect.left - 8;
+					static_cast<Gdiplus::REAL>(removeRect.right) - pad,
+					static_cast<Gdiplus::REAL>(removeRect.top) + pad,
+					static_cast<Gdiplus::REAL>(removeRect.left) + pad,
+					static_cast<Gdiplus::REAL>(removeRect.bottom) - pad);
+				rightLimit = removeRect.left - S(8);
 			}
 			m_recentRemoveRects.push_back(removeRect);
 
 			// 读取上次阅读页码并绘制胶囊标签
-			const CString stateKey = m_pParentDlg->ReadingStateKey(fullPath);
-			const int savedPage = pApp ? static_cast<int>(pApp->GetProfileInt(
-				_T("ReadingPosition"), stateKey + _T("_Page"), -1)) : -1;
-			if (savedPage >= 0 && cardWidth >= 400)
+			const int savedPage = CReadingSessionStore::QuerySavedPage(fullPath);
+			if (savedPage >= 0 && cardWidth >= S(400))
 			{
 				CString pageLabel;
 				pageLabel.Format(_T("第 %d 页"), savedPage + 1);
 				dc.SelectObject(&m_welcomeItemPathFont);
-				const int pillWidth = max(54, dc.GetTextExtent(pageLabel).cx + 16);
+				const int pillWidth = max(S(54), dc.GetTextExtent(pageLabel).cx + S(16));
+				const int pillH = S(22);
 				CRect pillRect(rightLimit - pillWidth,
-					rowRect.top + (rowRect.Height() - 22) / 2,
+					rowRect.top + (rowRect.Height() - pillH) / 2,
 					rightLimit,
-					rowRect.top + (rowRect.Height() + 22) / 2);
-				fillRoundRectGdiPlus(graphics, pillRect, 11.0f,
+					rowRect.top + (rowRect.Height() + pillH) / 2);
+				fillRoundRectGdiPlus(graphics, pillRect, SF(11.0f),
 					dark ? RGB(47, 66, 90) : RGB(232, 242, 254), 0, false);
 				dc.SetTextColor(dark ? RGB(138, 186, 255) : RGB(26, 115, 232));
 				dc.DrawText(pageLabel, &pillRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-				rightLimit = pillRect.left - 10;
+				rightLimit = pillRect.left - S(10);
 			}
 
 			// 拆分文件名与所在目录
@@ -429,11 +450,11 @@ void CPDFViewCtrl::DrawWelcomeImage(CDC& dc, const CRect& clientRect)
 				dirPath = fullPath.Left(slash);
 			}
 
-			const int textLeft = iconRect.right + 12;
-			if (rightLimit > textLeft + 20)
+			const int textLeft = iconRect.right + S(12);
+			if (rightLimit > textLeft + S(20))
 			{
-				CRect nameRect(textLeft, rowRect.top + 5, rightLimit, rowRect.top + 25);
-				CRect pathRect(textLeft, rowRect.top + 25, rightLimit, rowRect.bottom - 4);
+				CRect nameRect(textLeft, rowRect.top + S(5), rightLimit, rowRect.top + S(25));
+				CRect pathRect(textLeft, rowRect.top + S(25), rightLimit, rowRect.bottom - S(4));
 
 				dc.SelectObject(&m_welcomeItemTitleFont);
 				dc.SetTextColor(dark ? RGB(228, 233, 238) : RGB(28, 35, 44));
@@ -472,7 +493,7 @@ void CPDFViewCtrl::ForwardMouseMessage(UINT message, UINT nFlags, CPoint point)
 {
 	if (!m_pParentDlg || !m_pParentDlg->GetSafeHwnd())
 		return;
-	if (message == WM_MOUSEMOVE && !m_pParentDlg->m_doc)
+	if (message == WM_MOUSEMOVE && !m_pParentDlg->HasActiveOpenDocument())
 		return;
 	ClientToScreen(&point);
 	m_pParentDlg->ScreenToClient(&point);
@@ -622,6 +643,9 @@ void CPDFViewCtrl::OnPaint()
 	if (clientRect.IsRectEmpty())
 		return;
 
+	const COLORREF viewBg = IsDarkReadingMode(m_readingMode) ?
+		DARK_VIEW_BACKGROUND : PDF_VIEW_BACKGROUND;
+
 	HBITMAP hBitmap = m_hDisplayBitmap;
 	if (!hBitmap)
 	{
@@ -630,8 +654,7 @@ void CPDFViewCtrl::OnPaint()
 		CBitmap backBmp;
 		backBmp.CreateCompatibleBitmap(&dc, clientRect.Width(), clientRect.Height());
 		CBitmap* pOldBackBmp = backDC.SelectObject(&backBmp);
-		backDC.FillSolidRect(&clientRect, m_readingMode == READING_NIGHT ?
-			DARK_VIEW_BACKGROUND : PDF_VIEW_BACKGROUND);
+		backDC.FillSolidRect(&clientRect, viewBg);
 		if (m_pParentDlg && m_pParentDlg->m_documents.empty())
 			DrawWelcomeImage(backDC, clientRect);
 		if (m_readingMode == READING_EYE)
@@ -666,8 +689,7 @@ void CPDFViewCtrl::OnPaint()
 	srcDC.CreateCompatibleDC(&dc);
 	HBITMAP hOldSrcBmp = (HBITMAP)srcDC.SelectObject(hBitmap);
 
-	backDC.FillSolidRect(&clientRect, m_readingMode == READING_NIGHT ?
-		DARK_VIEW_BACKGROUND : PDF_VIEW_BACKGROUND);
+	backDC.FillSolidRect(&clientRect, viewBg);
 
 	int destX = 0;
 	int destY = 0;

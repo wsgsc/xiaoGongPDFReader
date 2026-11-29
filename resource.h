@@ -137,6 +137,7 @@
 #define ID_MENU_READING_NORMAL          32792
 #define ID_MENU_READING_NIGHT           32793
 #define ID_MENU_READING_EYE             32794
+#define ID_MENU_READING_DARK_SOFT       32795
 #define ID_MENU_REGION_CAPTURE          32797
 #define ID_MENU_EXPORT_IMAGES           32798
 #define ID_MENU_DOC_PROPERTIES          32799

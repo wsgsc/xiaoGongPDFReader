@@ -73,7 +73,9 @@
   <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
-  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Label="UserMacros">
+    <MuPDFDir Condition="'$(MuPDFDir)'==''">$(SolutionDir)..\mupdf</MuPDFDir>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <LinkIncremental>true</LinkIncremental>
   </PropertyGroup>
@@ -93,15 +95,18 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_WINDOWS;_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
-      <AdditionalIncludeDirectories>D:\workspace\mupdf\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MuPDFDir)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalLibraryDirectories>D:\workspace\mupdf\platform\win32\$(Configuration)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>D:\workspace\mupdf\platform\win32\x64\Debug\libmupdf.lib;D:\workspace\mupdf\platform\win32\x64\Release\libresources.lib;D:\workspace\mupdf\platform\win32\x64\Debug\libthirdparty.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(MuPDFDir)\platform\win32\x64\Debug;$(MuPDFDir)\platform\win32\x64\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>libmupdf.lib;libresources.lib;libthirdparty.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <Manifest>
+      <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
+    </Manifest>
     <Midl>
       <MkTypLibCompatible>false</MkTypLibCompatible>
       <ValidateAllParameters>true</ValidateAllParameters>
@@ -120,15 +125,18 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
-      <AdditionalIncludeDirectories>D:\workspace\mupdf\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MuPDFDir)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalLibraryDirectories>D:\workspace\mupdf\platform\win32\Debug;D:\workspace\mupdf\platform\win32\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>D:\workspace\mupdf\platform\win32\Debug\libmupdf.lib;D:\workspace\mupdf\platform\win32\Release\libresources.lib;D:\workspace\mupdf\platform\win32\Debug\libthirdparty.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(MuPDFDir)\platform\win32\Debug;$(MuPDFDir)\platform\win32\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>libmupdf.lib;libresources.lib;libthirdparty.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <Manifest>
+      <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
+    </Manifest>
     <Midl>
       <MkTypLibCompatible>false</MkTypLibCompatible>
       <ValidateAllParameters>true</ValidateAllParameters>
@@ -149,7 +157,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
-      <AdditionalIncludeDirectories>D:\workspace\mupdf\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MuPDFDir)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
@@ -157,9 +165,12 @@
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <AdditionalLibraryDirectories>D:\workspace\mupdf\platform\win32\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>D:\workspace\mupdf\platform\win32\Release\libmupdf.lib;D:\workspace\mupdf\platform\win32\Release\libresources.lib;D:\workspace\mupdf\platform\win32\Release\libthirdparty.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(MuPDFDir)\platform\win32\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>libmupdf.lib;libresources.lib;libthirdparty.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <Manifest>
+      <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
+    </Manifest>
     <Midl>
       <MkTypLibCompatible>false</MkTypLibCompatible>
       <ValidateAllParameters>true</ValidateAllParameters>
@@ -180,7 +191,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_WINDOWS;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
-      <AdditionalIncludeDirectories>D:\workspace\mupdf\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MuPDFDir)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
@@ -188,9 +199,12 @@
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <AdditionalLibraryDirectories>D:\workspace\mupdf\platform\win32\$(Configuration)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>D:\workspace\mupdf\platform\win32\x64\Release\libmupdf.lib;D:\workspace\mupdf\platform\win32\x64\Release\libresources.lib;D:\workspace\mupdf\platform\win32\x64\Release\libthirdparty.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(MuPDFDir)\platform\win32\x64\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>libmupdf.lib;libresources.lib;libthirdparty.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <Manifest>
+      <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
+    </Manifest>
     <Midl>
       <MkTypLibCompatible>false</MkTypLibCompatible>
       <ValidateAllParameters>true</ValidateAllParameters>
@@ -203,9 +217,12 @@
     </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="AreaCaptureController.h" />
     <ClInclude Include="CustomButton.h" />
     <ClInclude Include="CustomPrintDlg.h" />
+    <ClInclude Include="DpiHelper.h" />
     <ClInclude Include="framework.h" />
+    <ClInclude Include="InlineAnnotController.h" />
     <ClInclude Include="XiaoGongPDF.h" />
     <ClInclude Include="XiaoGongPDFDlg.h" />
     <ClInclude Include="ModernTabCtrl.h" />
@@ -215,20 +232,24 @@
     <ClInclude Include="PDFDocument.h" />
     <ClInclude Include="PDFEditDialog.h" />
     <ClInclude Include="PDFImageExport.h" />
+    <ClInclude Include="PDFLayoutEngine.h" />
     <ClInclude Include="PDFPropertiesDialog.h" />
     <ClInclude Include="PDFScrollBar.h" />
     <ClInclude Include="PDFSearch.h" />
     <ClInclude Include="PDFSidebarPanel.h" />
     <ClInclude Include="PDFViewCtrl.h" />
     <ClInclude Include="ProgressDlg.h" />
+    <ClInclude Include="ReadingSessionStore.h" />
     <ClInclude Include="Resource.h" />
     <ClInclude Include="SearchTypes.h" />
     <ClInclude Include="ShortcutsDialog.h" />
     <ClInclude Include="targetver.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="AreaCaptureController.cpp" />
     <ClCompile Include="CustomButton.cpp" />
     <ClCompile Include="CustomPrintDlg.cpp" />
+    <ClCompile Include="InlineAnnotController.cpp" />
     <ClCompile Include="ModernTabCtrl.cpp" />
     <ClCompile Include="XiaoGongPDF.cpp" />
     <ClCompile Include="XiaoGongPDFDlg.cpp" />
@@ -243,12 +264,14 @@
     <ClCompile Include="PDFDocument.cpp" />
     <ClCompile Include="PDFEditDialog.cpp" />
     <ClCompile Include="PDFImageExport.cpp" />
+    <ClCompile Include="PDFLayoutEngine.cpp" />
     <ClCompile Include="PDFPropertiesDialog.cpp" />
     <ClCompile Include="PDFScrollBar.cpp" />
     <ClCompile Include="PDFSearch.cpp" />
     <ClCompile Include="PDFSidebarPanel.cpp" />
     <ClCompile Include="PDFViewCtrl.cpp" />
     <ClCompile Include="ProgressDlg.cpp" />
+    <ClCompile Include="ReadingSessionStore.cpp" />
     <ClCompile Include="ShortcutsDialog.cpp" />
   </ItemGroup>
   <ItemGroup>

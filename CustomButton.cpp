@@ -4,9 +4,11 @@
 IMPLEMENT_DYNAMIC(CCustomButton, CButton)
 
 CCustomButton::CCustomButton()
-	: m_iconGlyph(0)
+	: m_dpi(XGP_BASE_DPI)
+	, m_iconGlyph(0)
 	, m_iconAndText(false)
 	, m_iconResourceId(0)
+	, m_baseIconSize(18)
 	, m_iconSize(18)
 	, m_pIconBitmap(nullptr)
 	, m_pIconStream(nullptr)
@@ -16,6 +18,7 @@ CCustomButton::CCustomButton()
 	, m_hoverColor(RGB(235, 243, 255))
 	, m_pressedColor(RGB(219, 234, 255))
 	, m_textColor(RGB(45, 58, 75))
+	, m_baseCornerRadius(6)
 	, m_cornerRadius(6)
 	, m_bHover(FALSE)
 	, m_bTracking(FALSE)
@@ -25,12 +28,52 @@ CCustomButton::CCustomButton()
 CCustomButton::~CCustomButton()
 {
 	clearIconBitmap();
+	releaseFonts();
+}
+
+void CCustomButton::releaseFonts()
+{
 	if (m_buttonFont.GetSafeHandle())
 		m_buttonFont.DeleteObject();
 	if (m_iconFont.GetSafeHandle())
 		m_iconFont.DeleteObject();
 	if (m_windowIconFont.GetSafeHandle())
 		m_windowIconFont.DeleteObject();
+}
+
+void CCustomButton::ensureFonts()
+{
+	if (!m_buttonFont.GetSafeHandle())
+	{
+		m_buttonFont.CreateFont(-DpiScale(12, m_dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, 0,
+			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+			CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("Microsoft YaHei UI"));
+	}
+	if (!m_iconFont.GetSafeHandle())
+	{
+		m_iconFont.CreateFont(-DpiScale(19, m_dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, 0,
+			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+			CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("Segoe MDL2 Assets"));
+	}
+	if (m_windowControlStyle && !m_windowIconFont.GetSafeHandle())
+	{
+		m_windowIconFont.CreateFont(-DpiScale(15, m_dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, 0,
+			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+			CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, _T("Segoe MDL2 Assets"));
+	}
+}
+
+void CCustomButton::OnDpiChanged(UINT dpi)
+{
+	const UINT nextDpi = dpi > 0 ? dpi : XGP_BASE_DPI;
+	if (m_dpi == nextDpi)
+		return;
+	m_dpi = nextDpi;
+	m_iconSize = DpiScale(m_baseIconSize, m_dpi);
+	m_cornerRadius = DpiScale(m_baseCornerRadius, m_dpi);
+	releaseFonts();
+	if (GetSafeHwnd())
+		Invalidate(FALSE);
 }
 
 BEGIN_MESSAGE_MAP(CCustomButton, CButton)
@@ -60,7 +103,8 @@ void CCustomButton::SetTextColor(COLORREF textColor)
 
 void CCustomButton::SetCornerRadius(int radius)
 {
-	m_cornerRadius = radius;
+	m_baseCornerRadius = max(0, radius);
+	m_cornerRadius = DpiScale(m_baseCornerRadius, m_dpi);
 	if (GetSafeHwnd())
 		Invalidate(FALSE);
 }
@@ -91,7 +135,8 @@ void CCustomButton::SetIconImage(UINT resourceId, int iconSize)
 	if (m_iconResourceId != resourceId)
 		clearIconBitmap();
 	m_iconResourceId = resourceId;
-	m_iconSize = iconSize > 0 ? iconSize : 18;
+	m_baseIconSize = iconSize > 0 ? iconSize : 18;
+	m_iconSize = DpiScale(m_baseIconSize, m_dpi);
 	m_iconGlyph = 0;
 	if (m_iconResourceId)
 		ensureIconBitmap();
@@ -234,13 +279,10 @@ void CCustomButton::PreSubclassWindow()
 {
 	CButton::PreSubclassWindow();
 	ModifyStyle(0, BS_OWNERDRAW);
-
-	if (!m_buttonFont.GetSafeHandle())
-	{
-		m_buttonFont.CreatePointFont(90, _T("Microsoft YaHei UI"));
-	}
-	if (!m_iconFont.GetSafeHandle())
-		m_iconFont.CreatePointFont(140, _T("Segoe MDL2 Assets"));
+	m_dpi = GetDpiForHwnd(GetSafeHwnd());
+	m_iconSize = DpiScale(m_baseIconSize, m_dpi);
+	m_cornerRadius = DpiScale(m_baseCornerRadius, m_dpi);
+	ensureFonts();
 }
 
 void CCustomButton::DrawItem(LPDRAWITEMSTRUCT lpDrawItemStruct)
@@ -263,12 +305,7 @@ void CCustomButton::DrawItem(LPDRAWITEMSTRUCT lpDrawItemStruct)
 	CBitmap* pOldBitmap = bufferDC.SelectObject(&bufferBitmap);
 	CRect localRect(0, 0, rect.Width(), rect.Height());
 	bufferDC.FillSolidRect(localRect, m_normalColor);
-	if (!m_buttonFont.GetSafeHandle())
-		m_buttonFont.CreatePointFont(90, _T("Microsoft YaHei UI"));
-	if (!m_iconFont.GetSafeHandle())
-		m_iconFont.CreatePointFont(140, _T("Segoe MDL2 Assets"));
-	if (m_windowControlStyle && !m_windowIconFont.GetSafeHandle())
-		m_windowIconFont.CreatePointFont(115, _T("Segoe MDL2 Assets"));
+	ensureFonts();
 
 	const bool bDisabled = (state & ODS_DISABLED) != 0;
 	const bool bPressed = (state & ODS_SELECTED) != 0;
@@ -311,8 +348,8 @@ void CCustomButton::DrawItem(LPDRAWITEMSTRUCT lpDrawItemStruct)
 	CRect iconRect = localRect;
 	if (m_iconAndText)
 	{
-		iconRect.left += 7;
-		iconRect.right = iconRect.left + 24;
+		iconRect.left += DpiScale(7, m_dpi);
+		iconRect.right = iconRect.left + DpiScale(24, m_dpi);
 	}
 	const bool useImageIcon = DrawIconImage(&bufferDC, iconRect, bDisabled, m_bHover || bPressed);
 
@@ -355,7 +392,7 @@ void CCustomButton::DrawItem(LPDRAWITEMSTRUCT lpDrawItemStruct)
 		bufferDC.SetTextColor(textColor);
 		CRect textRect = localRect;
 		if (m_iconAndText)
-			textRect.left += 32;
+			textRect.left += DpiScale(32, m_dpi);
 		bufferDC.DrawText(strText, textRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		bufferDC.SelectObject(pOldFont);
 	}
@@ -363,7 +400,8 @@ void CCustomButton::DrawItem(LPDRAWITEMSTRUCT lpDrawItemStruct)
 	if ((state & ODS_FOCUS) && !bDisabled && !m_windowControlStyle)
 	{
 		CRect focusRect = localRect;
-		focusRect.DeflateRect(4, 4);
+		const int focusPad = DpiScale(4, m_dpi);
+		focusRect.DeflateRect(focusPad, focusPad);
 		bufferDC.DrawFocusRect(focusRect);
 	}
 
@@ -476,7 +514,7 @@ void CCustomButton::OnCancelMode()
 	CButton::OnCancelMode();
 }
 
-BOOL CCustomButton::OnEraseBkgnd(CDC* pDC)
+BOOL CCustomButton::OnEraseBkgnd(CDC*)
 {
 	return TRUE;
 }
