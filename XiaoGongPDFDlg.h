@@ -224,6 +224,7 @@ private:
 	bool m_isUpdatingSearchEdit = false;
 	bool m_suppressResizeRender = false;
 	bool m_isRestoringNavHistory = false;
+	HWND m_lastActiveFocusHwnd = nullptr;
 
 	// OnSize 防抖、页面预取、光标闪烁与后台非活动标签页内存回收定时器
 	static const UINT_PTR TIMER_ID_RESIZE_DEBOUNCE = 1002;
@@ -341,6 +342,8 @@ protected:
 	void StartWindowDrag();
 	afx_msg void OnGetMinMaxInfo(MINMAXINFO* lpMMI);
 	afx_msg BOOL OnEraseBkgnd(CDC* pDC);
+	afx_msg void OnActivate(UINT nState, CWnd* pWndOther, BOOL bMinimized);
+	afx_msg void OnSetFocus(CWnd* pOldWnd);
 	afx_msg LRESULT OnDpiChanged(WPARAM wParam, LPARAM lParam);
 	DECLARE_MESSAGE_MAP()
 
@@ -370,6 +373,7 @@ protected:
 		return IsDarkReadingMode(m_readingMode) ? DARK_VIEW_BACKGROUND : PDF_VIEW_BACKGROUND;
 	}
 	afx_msg void OnReadingMode(UINT nID);
+	void SyncCurrentPageEditText();
 	void UpdatePageControls();
 	void UpdateStatusBar();
 	void UpdateZoomStatus();
@@ -486,6 +490,8 @@ protected:
 	afx_msg void OnContextMenu(CWnd* pWnd, CPoint point);
 	afx_msg BOOL OnSetCursor(CWnd* pWnd, UINT nHitTest, UINT message);
 	void ResetPanOffset();
+	void FocusPdfView();
+	void RestorePreferredFocus();
 	bool IsEditControlFocused() const;
 	bool IsHandPanModeActive() const;
 	bool StartPanDrag(CPoint pdfViewPoint, bool temporaryPan);

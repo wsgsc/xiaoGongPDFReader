@@ -659,6 +659,8 @@ BEGIN_MESSAGE_MAP(CXiaoGongPDFDlg, CDialogEx)
 	ON_WM_QUERYDRAGICON()
 	ON_WM_CTLCOLOR()
 	ON_WM_ERASEBKGND()
+	ON_WM_ACTIVATE()
+	ON_WM_SETFOCUS()
 	ON_MESSAGE(WM_DPICHANGED, &CXiaoGongPDFDlg::OnDpiChanged)
 	ON_COMMAND(ID_MENU_OPEN, &CXiaoGongPDFDlg::onMenuOpen)
 	ON_COMMAND(ID_MENU_EXIT, &CXiaoGongPDFDlg::onMenuExit)
@@ -1320,7 +1322,6 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 	InitializeTabControl();
 	RebuildDpiResources();
 
-	SetFocus();
 	DragAcceptFiles(TRUE);
 	SetTimer(TIMER_ID_INACTIVE_CACHE_TRIM, INACTIVE_CHECK_INTERVAL_MS, nullptr);
 
@@ -1385,7 +1386,8 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 	GetClientRect(&clientRect);
 	PostMessage(WM_SIZE, IsZoomed() ? SIZE_MAXIMIZED : SIZE_RESTORED,
 		MAKELPARAM(clientRect.Width(), clientRect.Height()));
-	return TRUE;
+	FocusPdfView();
+	return FALSE;
 }
 
 void CXiaoGongPDFDlg::OnSysCommand(UINT nID, LPARAM lParam)
@@ -1470,6 +1472,29 @@ BOOL CXiaoGongPDFDlg::OnEraseBkgnd(CDC* pDC)
 	}
 
 	return TRUE;
+}
+
+void CXiaoGongPDFDlg::OnActivate(UINT nState, CWnd* pWndOther, BOOL bMinimized)
+{
+	if (nState == WA_INACTIVE)
+	{
+		const HWND hFocus = ::GetFocus();
+		m_lastActiveFocusHwnd = (hFocus && GetSafeHwnd() && ::IsChild(GetSafeHwnd(), hFocus)) ?
+			hFocus : nullptr;
+	}
+
+	CDialogEx::OnActivate(nState, pWndOther, bMinimized);
+
+	if (nState != WA_INACTIVE && !bMinimized)
+	{
+		RestorePreferredFocus();
+		m_lastActiveFocusHwnd = nullptr;
+	}
+}
+
+void CXiaoGongPDFDlg::OnSetFocus(CWnd* /*pOldWnd*/)
+{
+	RestorePreferredFocus();
 }
 
 HBRUSH CXiaoGongPDFDlg::OnCtlColor(CDC* pDC, CWnd* pWnd, UINT nCtlColor)
@@ -2374,14 +2399,7 @@ void CXiaoGongPDFDlg::OnSize(UINT nType, int cx, int cy)
 		if (hasDoc)
 		{
 			if (::GetFocus() != m_editCurrent.GetSafeHwnd())
-			{
-				CString currentPage;
-				currentPage.Format(_T("%d"), pDoc->GetCurrentPage() + 1);
-				CString existingText;
-				m_editCurrent.GetWindowText(existingText);
-				if (existingText != currentPage)
-					m_editCurrent.SetWindowText(currentPage);
-			}
+				SyncCurrentPageEditText();
 			UpdateStatusBar();
 		}
 
@@ -2516,6 +2534,22 @@ BOOL CXiaoGongPDFDlg::OnMouseWheel(UINT nFlags, short zDelta, CPoint pt)
 	return CDialogEx::OnMouseWheel(nFlags, zDelta, pt);
 }
 
+void CXiaoGongPDFDlg::SyncCurrentPageEditText()
+{
+	if (!m_editCurrent.GetSafeHwnd())
+		return;
+
+	CString expectedText(_T("0"));
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (pDoc && pDoc->IsOpen() && pDoc->GetTotalPages() > 0 && pDoc->GetCurrentPage() >= 0)
+		expectedText.Format(_T("%d"), pDoc->GetCurrentPage() + 1);
+
+	CString existingText;
+	m_editCurrent.GetWindowText(existingText);
+	if (existingText != expectedText)
+		m_editCurrent.SetWindowText(expectedText);
+}
+
 void CXiaoGongPDFDlg::UpdatePageControls()
 {
 	CString prevTotalText;
@@ -2528,7 +2562,7 @@ void CXiaoGongPDFDlg::UpdatePageControls()
 
 	if (!pDoc || !pDoc->IsOpen())
 	{
-		m_editCurrent.SetWindowText(_T("0"));
+		SyncCurrentPageEditText();
 		const CString emptyTotal(_T("/ 0"));
 		if (prevTotalText != emptyTotal)
 		{
@@ -2546,9 +2580,7 @@ void CXiaoGongPDFDlg::UpdatePageControls()
 		return;
 	}
 
-	CString currentPage;
-	currentPage.Format(_T("%d"), pDoc->GetCurrentPage() + 1);
-	m_editCurrent.SetWindowText(currentPage);
+	SyncCurrentPageEditText();
 	m_editCurrent.UpdateWindow();
 
 	CString totalPages;
@@ -2988,35 +3020,9 @@ void CXiaoGongPDFDlg::OnEnChangeEditSearch()
 
 void CXiaoGongPDFDlg::OnEditCurrentKillFocus()
 {
-	const CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
-		return;
-
-	CString strPageNum;
-	m_editCurrent.GetWindowText(strPageNum);
-	if (strPageNum.IsEmpty())
-	{
-		CString currentPage;
-		currentPage.Format(_T("%d"), pDoc->GetCurrentPage() + 1);
-		m_editCurrent.SetWindowText(currentPage);
-		return;
-	}
-
-	const int pageNum = _ttoi(strPageNum);
-	if (pageNum < 1 || pageNum > pDoc->GetTotalPages())
-	{
-		CString currentPage;
-		currentPage.Format(_T("%d"), pDoc->GetCurrentPage() + 1);
-		m_editCurrent.SetWindowText(currentPage);
-
-		CString msg;
-		msg.Format(_T("页码必须在 1 到 %d 之间"), pDoc->GetTotalPages());
-		MessageBox(msg, _T("提示"), MB_OK | MB_ICONINFORMATION);
-	}
-	else
-	{
-		GoToPage(pageNum - 1);
-	}
+	// 页码输入框失焦时仅同步恢复为当前实际页码，不触发 GoToPage 跳页（仅按 Enter 确认跳转），
+	// 防止鼠标滚轮滚动页面后点击正文选字或点击其他控件时页面被拉回该页顶部
+	SyncCurrentPageEditText();
 }
 
 void CXiaoGongPDFDlg::InitializeToolbar()
@@ -3039,7 +3045,7 @@ void CXiaoGongPDFDlg::InitializeToolbar()
 		m_buttonFont.DeleteObject();
 	m_buttonFont.CreateFontIndirect(&lf);
 
-	m_editCurrent.ModifyStyle(0, WS_CLIPSIBLINGS | ES_CENTER);
+	m_editCurrent.ModifyStyle(WS_TABSTOP, WS_CLIPSIBLINGS | ES_CENTER);
 	m_pageTotal.ModifyStyle(SS_TYPEMASK,
 		WS_CLIPSIBLINGS | SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX);
 	CWnd* rcToolbarButtons[] = {
@@ -3321,6 +3327,12 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 					FinishInlineTextAnnot(false);
 				return TRUE;
 			}
+			if (m_editCurrent.GetSafeHwnd() && ::GetFocus() == m_editCurrent.GetSafeHwnd())
+			{
+				SyncCurrentPageEditText();
+				FocusPdfView();
+				return TRUE;
+			}
 			if (m_areaCapture.IsActive())
 			{
 				CancelAreaCaptureMode(true);
@@ -3556,23 +3568,29 @@ BOOL CXiaoGongPDFDlg::PreTranslateMessage(MSG* pMsg)
 				{
 					CString strPageNum;
 					m_editCurrent.GetWindowText(strPageNum);
+					strPageNum.Trim();
 					if (!strPageNum.IsEmpty())
 					{
 						const int pageNum = _ttoi(strPageNum);
 						if (pageNum >= 1 && pageNum <= pDoc->GetTotalPages())
 						{
 							GoToPage(pageNum - 1);
+							FocusPdfView();
 						}
 						else
 						{
-							CString currentPage;
-							currentPage.Format(_T("%d"), pDoc->GetCurrentPage() + 1);
-							m_editCurrent.SetWindowText(currentPage);
+							SyncCurrentPageEditText();
+							m_editCurrent.SetSel(0, -1);
 
 							CString msg;
 							msg.Format(_T("页码必须在 1 到 %d 之间"), pDoc->GetTotalPages());
 							MessageBox(msg, _T("提示"), MB_OK | MB_ICONINFORMATION);
 						}
+					}
+					else
+					{
+						SyncCurrentPageEditText();
+						FocusPdfView();
 					}
 				}
 				return TRUE;
@@ -3678,6 +3696,7 @@ void CXiaoGongPDFDlg::EnterFullscreen()
 		pDoc->SetZoom(0.5f, ZOOM_CUSTOM);
 		SetZoom(1.0f, ZOOM_FIT_PAGE);
 	}
+	FocusPdfView();
 }
 
 void CXiaoGongPDFDlg::ExitFullscreen()
@@ -3759,6 +3778,7 @@ void CXiaoGongPDFDlg::ExitFullscreen()
 	}
 
 	m_savedFullscreenPage = -1;
+	FocusPdfView();
 	Invalidate(FALSE);
 	UpdateWindow();
 }
@@ -4745,6 +4765,8 @@ void CXiaoGongPDFDlg::SwitchToDocument(int index)
 	UpdatePageControls();
 	UpdateStatusBar();
 	SyncSidebarForActiveDocument();
+	if (!m_searchToolsVisible || ::GetFocus() != m_editSearch.GetSafeHwnd())
+		FocusPdfView();
 }
 
 bool CXiaoGongPDFDlg::CloseDocument(int index, bool promptUnsaved)
@@ -5304,6 +5326,46 @@ void CXiaoGongPDFDlg::ResourceRelease()
 // 鼠标拖拽平移、链接点击、区域截图与内联批注交互转发
 // ============================================================================
 
+void CXiaoGongPDFDlg::FocusPdfView()
+{
+	m_lastActiveFocusHwnd = nullptr;
+	const HWND hPdfView = m_pdfView.GetSafeHwnd();
+	if (hPdfView && ::IsWindow(hPdfView) && m_pdfView.IsWindowVisible())
+	{
+		if (::GetFocus() != hPdfView)
+			::SetFocus(hPdfView);
+	}
+}
+
+void CXiaoGongPDFDlg::RestorePreferredFocus()
+{
+	if (m_inlineAnnotCtrl.IsActive())
+	{
+		const HWND hAnnotEdit = m_inlineAnnotCtrl.GetEditHwnd();
+		if (hAnnotEdit && ::IsWindow(hAnnotEdit) &&
+			::IsWindowVisible(hAnnotEdit) && ::IsWindowEnabled(hAnnotEdit))
+		{
+			if (::GetFocus() != hAnnotEdit)
+				::SetFocus(hAnnotEdit);
+			return;
+		}
+	}
+
+	if (m_lastActiveFocusHwnd &&
+		(m_lastActiveFocusHwnd == m_editSearch.GetSafeHwnd() ||
+		 m_lastActiveFocusHwnd == m_editCurrent.GetSafeHwnd()) &&
+		::IsWindow(m_lastActiveFocusHwnd) &&
+		::IsWindowVisible(m_lastActiveFocusHwnd) &&
+		::IsWindowEnabled(m_lastActiveFocusHwnd))
+	{
+		if (::GetFocus() != m_lastActiveFocusHwnd)
+			::SetFocus(m_lastActiveFocusHwnd);
+		return;
+	}
+
+	FocusPdfView();
+}
+
 bool CXiaoGongPDFDlg::IsEditControlFocused() const
 {
 	HWND hFocus = ::GetFocus();
@@ -5339,7 +5401,7 @@ bool CXiaoGongPDFDlg::StartPanDrag(CPoint pdfViewPoint, bool temporaryPan)
 	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 		return false;
 
-	SetFocus();
+	FocusPdfView();
 	CRect viewRect;
 	m_pdfView.GetClientRect(&viewRect);
 	const int horizContentWidth = GetVisibleHorizontalContentWidth(viewRect.Height());
@@ -5407,7 +5469,7 @@ void CXiaoGongPDFDlg::OnLButtonDown(UINT nFlags, CPoint point)
 		// 1. 框选区域截图模式优先处理（按住空格仍支持临时抓手平移页面）
 		if (m_areaCapture.IsActive() && !temporarySpacePan && totalPages > 0)
 		{
-			SetFocus();
+			FocusPdfView();
 			bool hitActionButton = false;
 			if (m_areaCapture.BeginPointerDown(pdfViewPoint, hitActionButton))
 			{
@@ -5425,7 +5487,7 @@ void CXiaoGongPDFDlg::OnLButtonDown(UINT nFlags, CPoint point)
 			const int hitSelAct = HitTestSelectionActionBar(pdfViewPoint);
 			if (hitSelAct != SEL_BAR_NONE)
 			{
-				SetFocus();
+				FocusPdfView();
 				m_pressedSelectionAction = hitSelAct;
 				SetCapture();
 				InvalidateSelection();
@@ -5472,8 +5534,8 @@ void CXiaoGongPDFDlg::OnLButtonDown(UINT nFlags, CPoint point)
 		if (!temporarySpacePan && totalPages > 0)
 		{
 			ClearSelection();
+			FocusPdfView();
 			m_isSelecting = true;
-			SetFocus();
 			m_selStartView = pdfViewPoint;
 			m_selEndView = pdfViewPoint;
 
@@ -7273,7 +7335,7 @@ void CXiaoGongPDFDlg::OnCloseSearchPopup()
 	m_btnCloseSearchPopup.ShowWindow(SW_HIDE);
 	m_pdfView.RedrawWindow(nullptr, nullptr,
 		RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
-	m_btnFind.SetFocus();
+	FocusPdfView();
 }
 
 LRESULT CXiaoGongPDFDlg::OnSearchProgress(WPARAM wParam, LPARAM lParam)

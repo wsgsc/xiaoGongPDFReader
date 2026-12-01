@@ -308,8 +308,13 @@ void CInlineAnnotController::Finish(bool discard)
 		m_edit.SetWindowText(_T(""));
 		m_edit.ShowWindow(SW_HIDE);
 	}
-	if (m_pParentDlg && m_pParentDlg->GetSafeHwnd() && ::GetFocus() == m_edit.GetSafeHwnd())
-		m_pParentDlg->SetFocus();
+	if (::GetFocus() == m_edit.GetSafeHwnd())
+	{
+		if (m_pPdfView && m_pPdfView->GetSafeHwnd())
+			m_pPdfView->SetFocus();
+		else if (m_pParentDlg && m_pParentDlg->GetSafeHwnd())
+			m_pParentDlg->SetFocus();
+	}
 
 	CPDFDocument* pDoc = m_cb.getActiveDocument ? m_cb.getActiveDocument() : nullptr;
 	if (!pDoc || !pDoc->IsOpen() || st.pageNumber < 0 || st.pageNumber >= pDoc->GetTotalPages())
@@ -500,7 +505,9 @@ void CInlineAnnotController::DeleteActive()
 		m_edit.SetWindowText(_T(""));
 		m_edit.ShowWindow(SW_HIDE);
 	}
-	if (m_pParentDlg && m_pParentDlg->GetSafeHwnd())
+	if (m_pPdfView && m_pPdfView->GetSafeHwnd())
+		m_pPdfView->SetFocus();
+	else if (m_pParentDlg && m_pParentDlg->GetSafeHwnd())
 		m_pParentDlg->SetFocus();
 
 	CPDFDocument* pDoc = m_cb.getActiveDocument ? m_cb.getActiveDocument() : nullptr;
