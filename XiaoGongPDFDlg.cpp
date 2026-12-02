@@ -5457,6 +5457,7 @@ LRESULT CXiaoGongPDFDlg::OnTabContextMenu(WPARAM wParam, LPARAM lParam)
 		CMD_TAB_CLOSE = 1,
 		CMD_TAB_CLOSE_OTHERS,
 		CMD_TAB_CLOSE_RIGHT,
+		CMD_TAB_CLOSE_ALL,
 		CMD_TAB_SAVE_PDF,
 		CMD_TAB_DOC_PROPS,
 		CMD_TAB_COPY_PATH,
@@ -5473,6 +5474,7 @@ LRESULT CXiaoGongPDFDlg::OnTabContextMenu(WPARAM wParam, LPARAM lParam)
 		CMD_TAB_CLOSE_OTHERS, _T("关闭其他标签页"));
 	menu.AppendMenu(MF_STRING | (tabIndex < docCount - 1 ? 0 : MF_GRAYED),
 		CMD_TAB_CLOSE_RIGHT, _T("关闭右侧标签页"));
+	menu.AppendMenu(MF_STRING, CMD_TAB_CLOSE_ALL, _T("关闭所有标签"));
 	menu.AppendMenu(MF_SEPARATOR);
 	menu.AppendMenu(MF_STRING, CMD_TAB_SAVE_PDF, _T("保存批注与旋转\tCtrl+S"));
 	menu.AppendMenu(MF_STRING, CMD_TAB_DOC_PROPS, _T("文档属性与幅面...\tCtrl+D"));
@@ -5523,6 +5525,18 @@ LRESULT CXiaoGongPDFDlg::OnTabContextMenu(WPARAM wParam, LPARAM lParam)
 		for (int i = static_cast<int>(m_documents.size()) - 1; i > curTabIndex; --i)
 		{
 			if (!CloseDocument(i))
+				break;
+		}
+		break;
+
+	case CMD_TAB_CLOSE_ALL:
+		// 先关闭后台标签，最后关闭当前文档，避免批量关闭时反复切换和渲染。
+		while (!m_documents.empty())
+		{
+			int index = static_cast<int>(m_documents.size()) - 1;
+			if (index == m_activeDocIndex && index > 0)
+				--index;
+			if (!CloseDocument(index))
 				break;
 		}
 		break;
