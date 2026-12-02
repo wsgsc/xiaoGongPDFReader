@@ -95,12 +95,27 @@
 #define IDC_PRINT_SUBSET_COMBO           1108
 #define IDC_PRINT_REVERSE                1109
 #define IDC_PRINT_PAGES_PREVIEW          1110
+#define IDC_BTN_EDIT_SELECT_ALL          1111
+#define IDC_BTN_EDIT_INVERT_SEL          1112
+#define IDC_BTN_EDIT_CLEAR_SEL           1113
+#define IDC_BTN_EDIT_SAVE_SELECTED       1114
+#define IDC_SELPAGES_SCOPE_CHECKED       1115
+#define IDC_SELPAGES_SCOPE_RANGE         1116
+#define IDC_SELPAGES_SCOPE_CUSTOM        1117
+#define IDC_SELPAGES_SCOPE_ALL           1118
+#define IDC_SELPAGES_FROM                1119
+#define IDC_SELPAGES_TO                  1120
+#define IDC_SELPAGES_CUSTOM_EDIT         1121
+#define IDC_SELPAGES_SUBSET_COMBO        1122
+#define IDC_SELPAGES_REVERSE             1123
+#define IDC_SELPAGES_PREVIEW             1124
 #define IDD_PDF_EDIT_DIALOG             105
 #define IDD_PROGRESS_DIALOG             106
 #define IDD_PASSWORD_DIALOG             107
 #define IDD_EXPORT_IMAGE_DIALOG         108
 #define IDD_DOC_PROPERTIES_DIALOG       109
 #define IDD_ANNOT_NOTE_DIALOG           110
+#define IDD_SELECT_PAGES_PDF_DIALOG     111
 #define IDC_PASSWORD_FILE               1073
 #define IDC_PASSWORD_PROMPT             1074
 #define IDC_EDIT_PASSWORD               1075
@@ -149,6 +164,7 @@
 #define ID_MENU_ANNOT_UNDERLINE         32806
 #define ID_MENU_ANNOT_STRIKEOUT         32807
 #define ID_MENU_ANNOT_TEXT_NOTE         32808
+#define ID_MENU_SAVE_SELECTED_PDF       32809
 
 #define WM_PDF_LOAD_COMPLETE   (WM_USER + 104)
 #define WM_PDF_LOAD_CANCELLED  (WM_USER + 105)
@@ -160,8 +176,8 @@
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        137
-#define _APS_NEXT_COMMAND_VALUE         32809
-#define _APS_NEXT_CONTROL_VALUE         1111
+#define _APS_NEXT_COMMAND_VALUE         32810
+#define _APS_NEXT_CONTROL_VALUE         1125
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

@@ -673,6 +673,7 @@ BEGIN_MESSAGE_MAP(CXiaoGongPDFDlg, CDialogEx)
 	ON_COMMAND(ID_MENU_DOC_PROPERTIES, &CXiaoGongPDFDlg::OnMenuDocProperties)
 	ON_COMMAND(ID_MENU_SAVE_PDF, &CXiaoGongPDFDlg::OnMenuSavePdf)
 	ON_COMMAND(ID_MENU_SAVE_PDF_AS, &CXiaoGongPDFDlg::OnMenuSavePdfAs)
+	ON_COMMAND(ID_MENU_SAVE_SELECTED_PDF, &CXiaoGongPDFDlg::OnMenuSaveSelectedPdf)
 	ON_COMMAND_RANGE(ID_MENU_LAYOUT_SINGLE, ID_MENU_LAYOUT_TWO_PAGE, &CXiaoGongPDFDlg::OnMenuPageLayout)
 	ON_COMMAND(ID_MENU_ANNOT_HIGHLIGHT, &CXiaoGongPDFDlg::OnMenuAnnotHighlight)
 	ON_COMMAND(ID_MENU_ANNOT_UNDERLINE, &CXiaoGongPDFDlg::OnMenuAnnotUnderline)
@@ -2712,6 +2713,16 @@ void CXiaoGongPDFDlg::OnBtnRotateRight()
 
 void CXiaoGongPDFDlg::OnBtnEdit()
 {
+	OpenEditDialog(false);
+}
+
+void CXiaoGongPDFDlg::OnMenuSaveSelectedPdf()
+{
+	OpenEditDialog(true);
+}
+
+void CXiaoGongPDFDlg::OpenEditDialog(bool autoOpenSelectSave)
+{
 	CPDFDocument* pDoc = GetActiveDocument();
 	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
@@ -2751,6 +2762,7 @@ void CXiaoGongPDFDlg::OnBtnEdit()
 
 	CPDFEditDialog editDlg(pDoc->GetContext(), pDoc->GetDocument(),
 		pDoc->GetFilePath(), pDoc->GetPassword(), this);
+	editDlg.SetInitialSelectSaveMode(autoOpenSelectSave, pDoc->GetCurrentPage());
 	editDlg.SetTargetFileHandlers(
 		[&](const CString& targetPath)
 		{
@@ -3968,6 +3980,9 @@ void CXiaoGongPDFDlg::OnBtnMore()
 			readingMenu.Detach();
 		}
 	}
+	menu.AppendMenu(MF_SEPARATOR);
+	menu.AppendMenu(MF_STRING | docFlag, ID_MENU_SAVE_SELECTED_PDF, _T("选择页面保存为新 PDF..."));
+	menu.AppendMenu(MF_STRING | docFlag, ID_MENU_EXPORT_IMAGES, _T("导出页面为图片..."));
 	menu.AppendMenu(MF_SEPARATOR);
 	menu.AppendMenu(MF_STRING, ID_MENU_SHORTCUTS, _T("快捷键"));
 	menu.AppendMenu(MF_STRING, ID_MENU_SET_DEFAULT, _T("设为默认 PDF 阅读器"));
@@ -8764,6 +8779,7 @@ void CXiaoGongPDFDlg::OnBtnAnnotate()
 	menu.AppendMenu(MF_SEPARATOR);
 	menu.AppendMenu(MF_STRING | docFlag, ID_MENU_SAVE_PDF, _T("保存批注与旋转回原 PDF\tCtrl+S"));
 	menu.AppendMenu(MF_STRING | docFlag, ID_MENU_SAVE_PDF_AS, _T("另存为新 PDF..."));
+	menu.AppendMenu(MF_STRING | docFlag, ID_MENU_SAVE_SELECTED_PDF, _T("选择页面保存为新 PDF..."));
 
 	CRect btnRect;
 	m_btnAnnotate.GetWindowRect(&btnRect);

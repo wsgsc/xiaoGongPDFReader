@@ -67,6 +67,9 @@ namespace
 	const CRect PAGE_ACTION_BUTTONS[] = {
 		CRect(38, 282, 86, 316), CRect(134, 282, 182, 316)
 	};
+	const CRect PAGE_CHECKBOX_RECT(THUMBNAIL_WIDTH - 36, 10, THUMBNAIL_WIDTH - 10, 36);
+	const CRect PAGE_CHECKBOX_HIT_RECT(THUMBNAIL_WIDTH - 42, 6, THUMBNAIL_WIDTH - 6, 42);
+	constexpr UINT WM_EDIT_AUTO_OPEN_SELECT_SAVE = WM_APP + 18;
 
 	void DrawPngResource(Gdiplus::Graphics& graphics, UINT resourceId,
 		const Gdiplus::RectF& bounds)
@@ -344,12 +347,17 @@ IMPLEMENT_DYNAMIC(CPDFEditDialog, CDialogEx)
 
 BEGIN_MESSAGE_MAP(CPDFEditDialog, CDialogEx)
 	ON_BN_CLICKED(IDC_BTN_EDIT_SAVE, &CPDFEditDialog::OnBnClickedBtnSave)
+	ON_BN_CLICKED(IDC_BTN_EDIT_SAVE_SELECTED, &CPDFEditDialog::OnBnClickedBtnSaveSelected)
+	ON_BN_CLICKED(IDC_BTN_EDIT_SELECT_ALL, &CPDFEditDialog::OnBnClickedBtnSelectAll)
+	ON_BN_CLICKED(IDC_BTN_EDIT_INVERT_SEL, &CPDFEditDialog::OnBnClickedBtnInvertSel)
+	ON_BN_CLICKED(IDC_BTN_EDIT_CLEAR_SEL, &CPDFEditDialog::OnBnClickedBtnClearSel)
 	ON_BN_CLICKED(IDC_BTN_EDIT_EXPORT_IMG, &CPDFEditDialog::OnBnClickedBtnExportImages)
 	ON_BN_CLICKED(IDC_BTN_EDIT_RESET, &CPDFEditDialog::OnBnClickedBtnReset)
 	ON_BN_CLICKED(IDC_BTN_EDIT_PREVIEW, &CPDFEditDialog::OnBnClickedBtnPreview)
 	ON_BN_CLICKED(IDC_BTN_EDIT_UNDO, &CPDFEditDialog::OnBnClickedBtnUndo)
 	ON_BN_CLICKED(IDC_BTN_EDIT_REDO, &CPDFEditDialog::OnBnClickedBtnRedo)
 	ON_BN_CLICKED(IDC_BTN_EDIT_ADD_PDF, &CPDFEditDialog::OnBnClickedBtnAddPDF)
+	ON_MESSAGE(WM_EDIT_AUTO_OPEN_SELECT_SAVE, &CPDFEditDialog::OnAutoOpenSelectSave)
 	ON_NOTIFY(LVN_BEGINDRAG, IDC_EDIT_THUMBNAIL_LIST, &CPDFEditDialog::OnBeginDrag)
 	ON_NOTIFY(NM_RCLICK, IDC_EDIT_THUMBNAIL_LIST, &CPDFEditDialog::OnNMRClick)
 	ON_NOTIFY(NM_CLICK, IDC_EDIT_THUMBNAIL_LIST, &CPDFEditDialog::OnNMClick)
@@ -472,11 +480,17 @@ void CPDFEditDialog::DoDataExchange(CDataExchange* pDX)
 {
 	CDialogEx::DoDataExchange(pDX);
 	DDX_Control(pDX, IDC_EDIT_THUMBNAIL_LIST, m_thumbnailList);
-	DDX_Control(pDX, IDC_BTN_EDIT_SAVE, m_btnSave);
+	DDX_Control(pDX, IDC_BTN_EDIT_PREVIEW, m_btnPreview);
 	DDX_Control(pDX, IDC_BTN_EDIT_RESET, m_btnReset);
 	DDX_Control(pDX, IDC_BTN_EDIT_UNDO, m_btnUndo);
 	DDX_Control(pDX, IDC_BTN_EDIT_REDO, m_btnRedo);
 	DDX_Control(pDX, IDC_BTN_EDIT_ADD_PDF, m_btnAddPDF);
+	DDX_Control(pDX, IDC_BTN_EDIT_SELECT_ALL, m_btnSelectAll);
+	DDX_Control(pDX, IDC_BTN_EDIT_INVERT_SEL, m_btnInvertSel);
+	DDX_Control(pDX, IDC_BTN_EDIT_CLEAR_SEL, m_btnClearSel);
+	DDX_Control(pDX, IDC_BTN_EDIT_EXPORT_IMG, m_btnExportImg);
+	DDX_Control(pDX, IDC_BTN_EDIT_SAVE_SELECTED, m_btnSaveSelected);
+	DDX_Control(pDX, IDC_BTN_EDIT_SAVE, m_btnSave);
 	DDX_Control(pDX, IDC_STATIC_EDIT_INFO, m_staticInfo);
 }
 
@@ -486,34 +500,6 @@ BOOL CPDFEditDialog::OnInitDialog()
 
 	// 设置对话框标题
 	SetWindowText(_T("PDF编辑工具箱"));
-	CRect resetRect;
-	CRect undoRect;
-	m_btnReset.GetWindowRect(&resetRect);
-	m_btnUndo.GetWindowRect(&undoRect);
-	ScreenToClient(&resetRect);
-	ScreenToClient(&undoRect);
-	int buttonOffset = undoRect.left - resetRect.left;
-	m_btnPreview.Create(_T("预览"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-		resetRect, this, IDC_BTN_EDIT_PREVIEW);
-	m_btnPreview.SetFont(m_btnReset.GetFont());
-	CButton* buttons[] = { &m_btnReset, &m_btnUndo, &m_btnRedo, &m_btnAddPDF, &m_btnSave };
-	for (CButton* button : buttons)
-	{
-		CRect rect;
-		button->GetWindowRect(&rect);
-		ScreenToClient(&rect);
-		rect.OffsetRect(buttonOffset, 0);
-		button->MoveWindow(&rect);
-	}
-	CRect saveRect;
-	m_btnSave.GetWindowRect(&saveRect);
-	ScreenToClient(&saveRect);
-	const int gapX = max(6, buttonOffset - resetRect.Width());
-	CRect exportRect(saveRect.right + gapX, saveRect.top,
-		saveRect.right + gapX + max(78, saveRect.Width() - 12), saveRect.bottom);
-	m_btnExportImg.Create(_T("导出图片"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-		exportRect, this, IDC_BTN_EDIT_EXPORT_IMG);
-	m_btnExportImg.SetFont(m_btnSave.GetFont());
 
 	// 初始化缩略图列表
 	InitializeThumbnailList();
@@ -523,14 +509,43 @@ BOOL CPDFEditDialog::OnInitDialog()
 	RecordEditState();
 	SetTimer(TIMER_VISIBLE_THUMBNAILS, 180, NULL);
 
-	// 更新信息栏
+	// 更新信息栏与选页按钮状态
 	UpdateInfoBar();
+
+	if (m_autoOpenSelectSave)
+	{
+		PostMessage(WM_EDIT_AUTO_OPEN_SELECT_SAVE, 0, 0);
+	}
 
 	return TRUE;
 }
 
 BOOL CPDFEditDialog::PreTranslateMessage(MSG* pMsg)
 {
+	if (!m_isDragging &&
+		m_thumbnailList.GetSafeHwnd() &&
+		pMsg->hwnd == m_thumbnailList.GetSafeHwnd() &&
+		(pMsg->message == WM_LBUTTONDOWN || pMsg->message == WM_LBUTTONDBLCLK))
+	{
+		CPoint pt(static_cast<short>(LOWORD(pMsg->lParam)),
+			static_cast<short>(HIWORD(pMsg->lParam)));
+		LVHITTESTINFO hitInfo = { 0 };
+		hitInfo.pt = pt;
+		const int hitItem = m_thumbnailList.HitTest(&hitInfo);
+		if (hitItem >= 0 && HitPageCheckbox(hitItem, pt))
+		{
+			m_thumbnailList.SetFocus();
+			const UINT curState = m_thumbnailList.GetItemState(hitItem, LVIS_SELECTED);
+			const UINT newState = (curState & LVIS_SELECTED) ? 0 : LVIS_SELECTED;
+			m_thumbnailList.SetItemState(hitItem, newState | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+			CRect itemRect;
+			if (m_thumbnailList.GetItemRect(hitItem, &itemRect, LVIR_BOUNDS))
+				m_thumbnailList.InvalidateRect(&itemRect, FALSE);
+			UpdateInfoBar();
+			return TRUE;
+		}
+	}
+
 	if (pMsg->message == WM_KEYDOWN)
 	{
 		if (m_isDragging)
@@ -542,8 +557,18 @@ BOOL CPDFEditDialog::PreTranslateMessage(MSG* pMsg)
 			}
 			return CDialogEx::PreTranslateMessage(pMsg);
 		}
+		if (pMsg->wParam == VK_DELETE && m_thumbnailList.GetSelectedCount() > 0)
+		{
+			DeleteSelectedPages();
+			return TRUE;
+		}
 		if ((GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000))
 		{
+			if (pMsg->wParam == 'A')
+			{
+				OnBnClickedBtnSelectAll();
+				return TRUE;
+			}
 			if (pMsg->wParam == 'Z')
 			{
 				if (GetKeyState(VK_SHIFT) & 0x8000)
@@ -826,6 +851,50 @@ int CPDFEditDialog::HitPageAction(int displayIndex, CPoint point)
 			return action;
 	}
 	return -1;
+}
+
+bool CPDFEditDialog::HitPageCheckbox(int displayIndex, CPoint point) const
+{
+	if (displayIndex < 0 || !m_thumbnailList.GetSafeHwnd())
+		return false;
+	CRect icon;
+	if (!m_thumbnailList.GetItemRect(displayIndex, &icon, LVIR_ICON))
+		return false;
+	const CPoint localPoint(point.x - icon.left, point.y - icon.top);
+	return PAGE_CHECKBOX_HIT_RECT.PtInRect(localPoint) != FALSE;
+}
+
+std::vector<int> CPDFEditDialog::GetSelectedDisplayIndices() const
+{
+	std::vector<int> selectedIndices;
+	if (!m_thumbnailList.GetSafeHwnd())
+		return selectedIndices;
+	POSITION pos = m_thumbnailList.GetFirstSelectedItemPosition();
+	while (pos)
+	{
+		selectedIndices.push_back(m_thumbnailList.GetNextSelectedItem(pos));
+	}
+	std::sort(selectedIndices.begin(), selectedIndices.end());
+	return selectedIndices;
+}
+
+void CPDFEditDialog::ApplySelectedDisplayIndices(const std::vector<int>& displayIndices)
+{
+	if (!m_thumbnailList.GetSafeHwnd())
+		return;
+	const int itemCount = m_thumbnailList.GetItemCount();
+	m_batchSelecting = true;
+	m_thumbnailList.SetRedraw(FALSE);
+	m_thumbnailList.SetItemState(-1, 0, LVIS_SELECTED);
+	for (int idx : displayIndices)
+	{
+		if (idx >= 0 && idx < itemCount)
+			m_thumbnailList.SetItemState(idx, LVIS_SELECTED, LVIS_SELECTED);
+	}
+	m_thumbnailList.SetRedraw(TRUE);
+	m_batchSelecting = false;
+	m_thumbnailList.Invalidate(FALSE);
+	UpdateInfoBar();
 }
 
 void CPDFEditDialog::RotatePage(int displayIndex, int angle)
@@ -1526,6 +1595,32 @@ void CPDFEditDialog::RenderVisibleThumbnails()
 	}
 }
 
+void CPDFEditDialog::UpdateSelectionButtons()
+{
+	const int itemCount = m_thumbnailList.GetSafeHwnd() ? m_thumbnailList.GetItemCount() : 0;
+	const UINT selectedCount = m_thumbnailList.GetSafeHwnd() ? m_thumbnailList.GetSelectedCount() : 0;
+
+	if (m_btnSelectAll.GetSafeHwnd())
+		m_btnSelectAll.EnableWindow(itemCount > 0 && selectedCount < static_cast<UINT>(itemCount));
+	if (m_btnInvertSel.GetSafeHwnd())
+		m_btnInvertSel.EnableWindow(itemCount > 0);
+	if (m_btnClearSel.GetSafeHwnd())
+		m_btnClearSel.EnableWindow(selectedCount > 0);
+	if (m_btnSaveSelected.GetSafeHwnd())
+	{
+		m_btnSaveSelected.EnableWindow(itemCount > 0);
+		CString btnText;
+		if (selectedCount > 0)
+			btnText.Format(_T("选择页面保存为新PDF (%u)"), selectedCount);
+		else
+			btnText = _T("选择页面保存为新PDF");
+		CString curText;
+		m_btnSaveSelected.GetWindowText(curText);
+		if (curText != btnText)
+			m_btnSaveSelected.SetWindowText(btnText);
+	}
+}
+
 void CPDFEditDialog::UpdateInfoBar()
 {
 	// 计算未删除的页面数
@@ -1540,15 +1635,63 @@ void CPDFEditDialog::UpdateInfoBar()
 	CString info;
 	if (selectedCount > 0)
 	{
-		info.Format(_T("总页数: %d  当前页数: %d  已删除: %d  已选: %u"),
+		info.Format(_T("总页数: %d  当前页数: %d  已删除: %d  已勾选: %u 页（可点击下方“选择页面保存为新PDF”）"),
 			m_totalPages, activePages, m_totalPages - activePages, selectedCount);
 	}
 	else
 	{
-		info.Format(_T("总页数: %d  当前页数: %d  已删除: %d"),
+		info.Format(_T("总页数: %d  当前页数: %d  已删除: %d  提示: 点击缩略图右上角方框可直接勾选多页"),
 			m_totalPages, activePages, m_totalPages - activePages);
 	}
-	m_staticInfo.SetWindowText(info);
+	if (m_staticInfo.GetSafeHwnd())
+		m_staticInfo.SetWindowText(info);
+	UpdateSelectionButtons();
+}
+
+void CPDFEditDialog::OnBnClickedBtnSelectAll()
+{
+	if (!m_thumbnailList.GetSafeHwnd() || m_thumbnailList.GetItemCount() <= 0)
+		return;
+	m_batchSelecting = true;
+	m_thumbnailList.SetRedraw(FALSE);
+	m_thumbnailList.SetItemState(-1, LVIS_SELECTED, LVIS_SELECTED);
+	m_thumbnailList.SetRedraw(TRUE);
+	m_batchSelecting = false;
+	m_thumbnailList.Invalidate(FALSE);
+	UpdateInfoBar();
+}
+
+void CPDFEditDialog::OnBnClickedBtnInvertSel()
+{
+	if (!m_thumbnailList.GetSafeHwnd())
+		return;
+	const int itemCount = m_thumbnailList.GetItemCount();
+	if (itemCount <= 0)
+		return;
+	m_batchSelecting = true;
+	m_thumbnailList.SetRedraw(FALSE);
+	for (int i = 0; i < itemCount; ++i)
+	{
+		const UINT state = m_thumbnailList.GetItemState(i, LVIS_SELECTED);
+		m_thumbnailList.SetItemState(i, (state & LVIS_SELECTED) ? 0 : LVIS_SELECTED, LVIS_SELECTED);
+	}
+	m_thumbnailList.SetRedraw(TRUE);
+	m_batchSelecting = false;
+	m_thumbnailList.Invalidate(FALSE);
+	UpdateInfoBar();
+}
+
+void CPDFEditDialog::OnBnClickedBtnClearSel()
+{
+	if (!m_thumbnailList.GetSafeHwnd() || m_thumbnailList.GetSelectedCount() == 0)
+		return;
+	m_batchSelecting = true;
+	m_thumbnailList.SetRedraw(FALSE);
+	m_thumbnailList.SetItemState(-1, 0, LVIS_SELECTED);
+	m_thumbnailList.SetRedraw(TRUE);
+	m_batchSelecting = false;
+	m_thumbnailList.Invalidate(FALSE);
+	UpdateInfoBar();
 }
 
 // ========== 拖拽辅助函数 ==========
@@ -1952,7 +2095,8 @@ void CPDFEditDialog::OnBeginDrag(NMHDR* pNMHDR, LRESULT* pResult)
 	*pResult = 0;
 	if (m_isDragging)
 		return;
-	if (HitPageAction(pNMListView->iItem, pNMListView->ptAction) >= 0)
+	if (HitPageAction(pNMListView->iItem, pNMListView->ptAction) >= 0 ||
+		HitPageCheckbox(pNMListView->iItem, pNMListView->ptAction))
 		return;
 
 	m_dragIndex = pNMListView->iItem;
@@ -2192,92 +2336,562 @@ void CPDFEditDialog::DeleteSelectedPages()
 	RecordEditState();
 }
 
-// ========== 提取功能 ==========
+// ========== 选择页面保存为新PDF功能 ==========
 
-void CPDFEditDialog::ExtractSelectedPages()
+namespace
 {
-	// 获取所有选中项的索引
-	std::vector<int> selectedIndices;
-	POSITION pos = m_thumbnailList.GetFirstSelectedItemPosition();
-	while (pos) {
-		int nItem = m_thumbnailList.GetNextSelectedItem(pos);
-		selectedIndices.push_back(nItem);
-	}
-
-	// 必须至少选中1页
-	if (selectedIndices.empty()) {
-		MessageBox(_T("请至少选中1页进行提取！"), _T("提示"), MB_OK | MB_ICONWARNING);
-		return;
-	}
-
-	// 确认提取
-	CString confirmMsg;
-	if (selectedIndices.size() == 1) {
-		confirmMsg = _T("确定要提取选中的 1 页为新PDF吗？");
-	} else {
-		confirmMsg.Format(_T("确定要提取选中的 %d 页为新PDF吗？"), static_cast<int>(selectedIndices.size()));
-	}
-
-	if (MessageBox(confirmMsg, _T("确认提取"), MB_YESNO | MB_ICONQUESTION) != IDYES)
-		return;
-
-	// 弹出文件保存对话框
-	CFileDialog saveDlg(FALSE, _T("pdf"), _T("extracted.pdf"),
-		OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
-		_T("PDF文件 (*.pdf)|*.pdf||"));
-
-	if (saveDlg.DoModal() != IDOK)
-		return;
-
-	CString outputPath = saveDlg.GetPathName();
-	const CString normalizedOutput = NormalizePathForCompare(outputPath);
-	if (!m_filePath.IsEmpty() &&
-		normalizedOutput.CompareNoCase(NormalizePathForCompare(m_filePath)) == 0)
+	CString FormatZeroBasedPagesAsSpec(const std::vector<int>& pagesZeroBased)
 	{
-		MessageBox(_T("提取页面时不能直接覆盖当前正在编辑的原文件。\n请选择其他文件名，或使用底部“保存”按钮覆盖原文件。"),
-			_T("提示"), MB_OK | MB_ICONWARNING);
-		return;
-	}
-	for (const auto& page : m_pages)
-	{
-		if (!page.isDeleted && !page.sourceFile.IsEmpty() &&
-			normalizedOutput.CompareNoCase(NormalizePathForCompare(page.sourceFile)) == 0)
+		CString result;
+		size_t i = 0;
+		while (i < pagesZeroBased.size())
 		{
-			MessageBox(_T("提取页面时不能直接覆盖当前编辑列表正在引用的已导入源文件。\n请选择其他文件名保存。"),
-				_T("提示"), MB_OK | MB_ICONWARNING);
-			return;
+			const int startPage = pagesZeroBased[i] + 1;
+			int endPage = startPage;
+			while (i + 1 < pagesZeroBased.size() && pagesZeroBased[i + 1] + 1 == endPage + 1)
+			{
+				++endPage;
+				++i;
+			}
+			CString part;
+			if (startPage == endPage)
+				part.Format(_T("%d"), startPage);
+			else
+				part.Format(_T("%d-%d"), startPage, endPage);
+			if (!result.IsEmpty())
+				result += _T(", ");
+			result += part;
+			++i;
 		}
+		return result;
 	}
 
-	// 收集要提取的页面信息
-	std::vector<PageInfo> pagesToExtract;
-	for (int displayIndex : selectedIndices) {
-		int actualIndex = -1;
-		int currentDisplayIndex = 0;
+	bool ParsePositivePageToken(const CString& token, int& outPageOneBased)
+	{
+		if (token.IsEmpty() || token.GetLength() > 7)
+			return false;
+		for (int i = 0; i < token.GetLength(); ++i)
+		{
+			const TCHAR ch = token[i];
+			if (ch < _T('0') || ch > _T('9'))
+				return false;
+		}
+		const int val = _ttoi(token);
+		if (val <= 0)
+			return false;
+		outPageOneBased = val;
+		return true;
+	}
 
-		for (size_t i = 0; i < m_pages.size(); i++) {
-			if (m_pages[i].isDeleted)
+	bool ParseCustomPageSpec(const CString& rawSpec, int totalPages,
+		std::vector<int>& outZeroBased, CString& outError)
+	{
+		outZeroBased.clear();
+		outError.Empty();
+		if (totalPages <= 0)
+		{
+			outError = _T("当前没有可保存的页面");
+			return false;
+		}
+
+		CString norm;
+		norm.Preallocate(rawSpec.GetLength());
+		for (int i = 0; i < rawSpec.GetLength(); ++i)
+		{
+			const TCHAR ch = rawSpec[i];
+			if (ch >= static_cast<TCHAR>(0xFF10) && ch <= static_cast<TCHAR>(0xFF19))
+			{
+				norm.AppendChar(static_cast<TCHAR>(_T('0') + (ch - static_cast<TCHAR>(0xFF10))));
+			}
+			else if (ch == _T(',') || ch == static_cast<TCHAR>(0xFF0C) ||
+				ch == _T(';') || ch == static_cast<TCHAR>(0xFF1B) ||
+				ch == static_cast<TCHAR>(0x3001) ||
+				ch == _T('\r') || ch == _T('\n') || ch == _T('\t'))
+			{
+				norm.AppendChar(_T(','));
+			}
+			else if (ch == _T('-') || ch == _T('~') ||
+				ch == static_cast<TCHAR>(0xFF5E) || ch == static_cast<TCHAR>(0x2014) ||
+				ch == static_cast<TCHAR>(0x2013) || ch == static_cast<TCHAR>(0xFF0D) ||
+				ch == static_cast<TCHAR>(0x81F3) || ch == static_cast<TCHAR>(0x5230))
+			{
+				norm.AppendChar(_T('-'));
+			}
+			else if (ch == static_cast<TCHAR>(0x3000))
+			{
+				norm.AppendChar(_T(' '));
+			}
+			else
+			{
+				norm.AppendChar(ch);
+			}
+		}
+
+		std::vector<bool> seen(static_cast<size_t>(totalPages), false);
+		auto addOneBasedPage = [&](int pageOneBased) -> bool
+		{
+			if (pageOneBased < 1 || pageOneBased > totalPages)
+			{
+				outError.Format(_T("页码 %d 超出有效范围（当前共 %d 页）"), pageOneBased, totalPages);
+				return false;
+			}
+			const int idx = pageOneBased - 1;
+			if (!seen[static_cast<size_t>(idx)])
+			{
+				seen[static_cast<size_t>(idx)] = true;
+				outZeroBased.push_back(idx);
+			}
+			return true;
+		};
+
+		int tokenPos = 0;
+		while (tokenPos >= 0 && tokenPos < norm.GetLength())
+		{
+			int commaPos = norm.Find(_T(','), tokenPos);
+			CString seg = (commaPos >= 0) ? norm.Mid(tokenPos, commaPos - tokenPos) : norm.Mid(tokenPos);
+			tokenPos = (commaPos >= 0) ? (commaPos + 1) : -1;
+
+			seg.Trim();
+			if (seg.IsEmpty())
 				continue;
 
-			if (currentDisplayIndex == displayIndex) {
-				actualIndex = static_cast<int>(i);
-				break;
+			const int dashPos = seg.Find(_T('-'));
+			if (dashPos >= 0)
+			{
+				if (seg.Find(_T('-'), dashPos + 1) >= 0)
+				{
+					outError.Format(_T("页码范围“%s”格式无效（示例：1-5）"), seg.GetString());
+					return false;
+				}
+				CString leftStr = seg.Left(dashPos);
+				CString rightStr = seg.Mid(dashPos + 1);
+				leftStr.Trim();
+				rightStr.Trim();
+				int fromPage = 0;
+				int toPage = 0;
+				if (!ParsePositivePageToken(leftStr, fromPage) ||
+					!ParsePositivePageToken(rightStr, toPage))
+				{
+					outError.Format(_T("请输入完整的起止页码（例如：1-%d）"), min(5, totalPages));
+					return false;
+				}
+				if (fromPage > totalPages || toPage > totalPages)
+				{
+					outError.Format(_T("页码范围 %d-%d 超出总页数（当前共 %d 页）"),
+						fromPage, toPage, totalPages);
+					return false;
+				}
+				if (fromPage > toPage)
+				{
+					outError.Format(_T("页码范围 %d-%d 无效（起始页不能大于结束页）"),
+						fromPage, toPage);
+					return false;
+				}
+				for (int p = fromPage; p <= toPage; ++p)
+				{
+					if (!addOneBasedPage(p))
+						return false;
+				}
 			}
-
-			currentDisplayIndex++;
+			else
+			{
+				int spacePos = 0;
+				while (spacePos >= 0 && spacePos < seg.GetLength())
+				{
+					int nextSpace = seg.Find(_T(' '), spacePos);
+					CString part = (nextSpace >= 0) ?
+						seg.Mid(spacePos, nextSpace - spacePos) : seg.Mid(spacePos);
+					spacePos = (nextSpace >= 0) ? (nextSpace + 1) : -1;
+					part.Trim();
+					if (part.IsEmpty())
+						continue;
+					int pageNum = 0;
+					if (!ParsePositivePageToken(part, pageNum))
+					{
+						outError.Format(_T("无法识别页码“%s”，请输入数字或范围（如 1-5, 8）"),
+							part.GetString());
+						return false;
+					}
+					if (!addOneBasedPage(pageNum))
+						return false;
+				}
+			}
 		}
 
-		if (actualIndex >= 0 && actualIndex < (int)m_pages.size()) {
-			pagesToExtract.push_back(m_pages[actualIndex]);
+		if (outZeroBased.empty())
+		{
+			outError = _T("请输入要保存的页码（例如：1-5, 8）");
+			return false;
+		}
+		return true;
+	}
+}
+
+class CPDFSelectPagesSaveDlg : public CDialogEx
+{
+public:
+	CPDFSelectPagesSaveDlg(int totalPages, const std::vector<int>& checkedPagesZeroBased,
+		int initialCurrentPageZeroBased, CWnd* pParent)
+		: CDialogEx(IDD_SELECT_PAGES_PDF_DIALOG, pParent)
+		, m_totalPages(max(1, totalPages))
+		, m_checkedPages(checkedPagesZeroBased)
+		, m_initialPage(max(0, min(initialCurrentPageZeroBased, max(0, totalPages - 1))))
+	{
+	}
+
+	const std::vector<int>& GetSelectedPagesZeroBased() const { return m_resultPages; }
+
+protected:
+	void DoDataExchange(CDataExchange* pDX) override
+	{
+		CDialogEx::DoDataExchange(pDX);
+		DDX_Control(pDX, IDC_SELPAGES_SCOPE_CHECKED, m_radioChecked);
+		DDX_Control(pDX, IDC_SELPAGES_SCOPE_RANGE, m_radioRange);
+		DDX_Control(pDX, IDC_SELPAGES_SCOPE_CUSTOM, m_radioCustom);
+		DDX_Control(pDX, IDC_SELPAGES_SCOPE_ALL, m_radioAll);
+		DDX_Control(pDX, IDC_SELPAGES_FROM, m_editFrom);
+		DDX_Control(pDX, IDC_SELPAGES_TO, m_editTo);
+		DDX_Control(pDX, IDC_SELPAGES_CUSTOM_EDIT, m_editCustom);
+		DDX_Control(pDX, IDC_SELPAGES_SUBSET_COMBO, m_comboSubset);
+		DDX_Control(pDX, IDC_SELPAGES_REVERSE, m_checkReverse);
+		DDX_Control(pDX, IDC_SELPAGES_PREVIEW, m_staticPreview);
+	}
+
+	BOOL OnInitDialog() override
+	{
+		CDialogEx::OnInitDialog();
+		m_initializing = true;
+
+		const bool hasChecked = !m_checkedPages.empty();
+		if (hasChecked)
+		{
+			CString spec = FormatZeroBasedPagesAsSpec(m_checkedPages);
+			CString shortSpec = spec.GetLength() > 26 ? (spec.Left(26) + _T("...")) : spec;
+			CString checkedLabel;
+			checkedLabel.Format(_T("当前已勾选的页面 (共 %d 页: 第 %s 页)"),
+				static_cast<int>(m_checkedPages.size()), shortSpec.GetString());
+			m_radioChecked.SetWindowText(checkedLabel);
+			m_radioChecked.EnableWindow(TRUE);
+			m_editCustom.SetWindowText(spec);
+		}
+		else
+		{
+			m_radioChecked.SetWindowText(_T("当前已勾选的页面 (当前尚未在缩略图中勾选页面)"));
+			m_radioChecked.EnableWindow(FALSE);
+		}
+
+		CString allLabel;
+		allLabel.Format(_T("全部页面 (共 %d 页)"), m_totalPages);
+		m_radioAll.SetWindowText(allLabel);
+
+		const int defaultFrom = hasChecked ? (m_checkedPages.front() + 1) : 1;
+		const int defaultTo = hasChecked ? (m_checkedPages.back() + 1) : m_totalPages;
+		CString strNum;
+		strNum.Format(_T("%d"), defaultFrom);
+		m_editFrom.SetWindowText(strNum);
+		strNum.Format(_T("%d"), defaultTo);
+		m_editTo.SetWindowText(strNum);
+		CString cueText;
+		cueText.Format(_T("例如: 1-5, 8, 11-13（当前阅读第 %d 页）"), m_initialPage + 1);
+		m_editCustom.SetCueBanner(cueText);
+
+		CheckRadioButton(IDC_SELPAGES_SCOPE_CHECKED, IDC_SELPAGES_SCOPE_ALL,
+			hasChecked ? IDC_SELPAGES_SCOPE_CHECKED : IDC_SELPAGES_SCOPE_RANGE);
+
+		m_comboSubset.AddString(_T("全部所选页面（奇偶不限）"));
+		m_comboSubset.AddString(_T("仅保留奇数页 (1, 3, 5...)"));
+		m_comboSubset.AddString(_T("仅保留偶数页 (2, 4, 6...)"));
+		m_comboSubset.SetCurSel(0);
+		m_checkReverse.SetCheck(BST_UNCHECKED);
+
+		m_initializing = false;
+		UpdatePreview();
+		return TRUE;
+	}
+
+	bool ResolveSelectedPages(std::vector<int>& outPages, CString& outError) const
+	{
+		outPages.clear();
+		outError.Empty();
+
+		const int checkedRadio = GetCheckedRadioButton(
+			IDC_SELPAGES_SCOPE_CHECKED, IDC_SELPAGES_SCOPE_ALL);
+		if (checkedRadio == IDC_SELPAGES_SCOPE_CHECKED)
+		{
+			if (m_checkedPages.empty())
+			{
+				outError = _T("当前尚未勾选任何页面，请选择页码范围或自定义页码");
+				return false;
+			}
+			outPages = m_checkedPages;
+		}
+		else if (checkedRadio == IDC_SELPAGES_SCOPE_RANGE)
+		{
+			CString strFrom;
+			CString strTo;
+			m_editFrom.GetWindowText(strFrom);
+			m_editTo.GetWindowText(strTo);
+			strFrom.Trim();
+			strTo.Trim();
+			int fromPage = 0;
+			int toPage = 0;
+			if (!ParsePositivePageToken(strFrom, fromPage) ||
+				!ParsePositivePageToken(strTo, toPage) ||
+				fromPage < 1 || toPage < 1 ||
+				fromPage > m_totalPages || toPage > m_totalPages ||
+				fromPage > toPage)
+			{
+				outError.Format(_T("请输入 1 到 %d 之间的有效起止页码"), m_totalPages);
+				return false;
+			}
+			outPages.reserve(static_cast<size_t>(toPage - fromPage + 1));
+			for (int p = fromPage; p <= toPage; ++p)
+				outPages.push_back(p - 1);
+		}
+		else if (checkedRadio == IDC_SELPAGES_SCOPE_CUSTOM)
+		{
+			CString customText;
+			m_editCustom.GetWindowText(customText);
+			if (!ParseCustomPageSpec(customText, m_totalPages, outPages, outError))
+				return false;
+		}
+		else
+		{
+			outPages.reserve(static_cast<size_t>(m_totalPages));
+			for (int i = 0; i < m_totalPages; ++i)
+				outPages.push_back(i);
+		}
+
+		const int subset = m_comboSubset.GetSafeHwnd() ? m_comboSubset.GetCurSel() : 0;
+		if (subset == 1 || subset == 2)
+		{
+			std::vector<int> filtered;
+			filtered.reserve(outPages.size());
+			for (int idx : outPages)
+			{
+				const int pageOneBased = idx + 1;
+				if (subset == 1 && (pageOneBased % 2) == 0)
+					continue;
+				if (subset == 2 && (pageOneBased % 2) != 0)
+					continue;
+				filtered.push_back(idx);
+			}
+			outPages = std::move(filtered);
+			if (outPages.empty())
+			{
+				outError = (subset == 1) ?
+					_T("当前所选范围内没有奇数页，请调整页码或筛选条件") :
+					_T("当前所选范围内没有偶数页，请调整页码或筛选条件");
+				return false;
+			}
+		}
+
+		if (m_checkReverse.GetSafeHwnd() &&
+			m_checkReverse.GetCheck() == BST_CHECKED &&
+			outPages.size() > 1)
+		{
+			std::reverse(outPages.begin(), outPages.end());
+		}
+
+		return !outPages.empty();
+	}
+
+	void UpdatePreview()
+	{
+		if (m_initializing || !m_staticPreview.GetSafeHwnd())
+			return;
+
+		std::vector<int> pages;
+		CString errorMsg;
+		if (!ResolveSelectedPages(pages, errorMsg))
+		{
+			m_staticPreview.SetWindowText(_T("提示：") + errorMsg);
+			return;
+		}
+
+		CString preview;
+		if (pages.size() == 1)
+		{
+			preview.Format(_T("共将保存 1 页为新PDF（第 %d 页）"), pages.front() + 1);
+		}
+		else if (pages.size() <= 6)
+		{
+			CString seq;
+			for (size_t i = 0; i < pages.size(); ++i)
+			{
+				CString item;
+				item.Format(i == 0 ? _T("%d") : _T(", %d"), pages[i] + 1);
+				seq += item;
+			}
+			preview.Format(_T("共将保存 %d 页为新PDF（页面顺序：第 %s 页）"),
+				static_cast<int>(pages.size()), seq.GetString());
+		}
+		else
+		{
+			preview.Format(_T("共将保存 %d 页为新PDF（页面顺序：第 %d, %d, %d ... %d 页）"),
+				static_cast<int>(pages.size()),
+				pages[0] + 1, pages[1] + 1, pages[2] + 1, pages.back() + 1);
+		}
+		m_staticPreview.SetWindowText(preview);
+	}
+
+	void OnOK() override
+	{
+		std::vector<int> pages;
+		CString errorMsg;
+		if (!ResolveSelectedPages(pages, errorMsg))
+		{
+			MessageBox(errorMsg, _T("提示"), MB_OK | MB_ICONWARNING);
+			return;
+		}
+		m_resultPages = std::move(pages);
+		CDialogEx::OnOK();
+	}
+
+	afx_msg void OnOptionChanged()
+	{
+		UpdatePreview();
+	}
+
+	afx_msg void OnFocusRangeEdit()
+	{
+		if (m_initializing)
+			return;
+		if (GetCheckedRadioButton(IDC_SELPAGES_SCOPE_CHECKED, IDC_SELPAGES_SCOPE_ALL) !=
+			IDC_SELPAGES_SCOPE_RANGE)
+		{
+			CheckRadioButton(IDC_SELPAGES_SCOPE_CHECKED, IDC_SELPAGES_SCOPE_ALL,
+				IDC_SELPAGES_SCOPE_RANGE);
+			UpdatePreview();
 		}
 	}
 
-	// 创建新PDF并提取页面
+	afx_msg void OnFocusCustomEdit()
+	{
+		if (m_initializing)
+			return;
+		if (GetCheckedRadioButton(IDC_SELPAGES_SCOPE_CHECKED, IDC_SELPAGES_SCOPE_ALL) !=
+			IDC_SELPAGES_SCOPE_CUSTOM)
+		{
+			CheckRadioButton(IDC_SELPAGES_SCOPE_CHECKED, IDC_SELPAGES_SCOPE_ALL,
+				IDC_SELPAGES_SCOPE_CUSTOM);
+			UpdatePreview();
+		}
+	}
+
+	DECLARE_MESSAGE_MAP()
+
+private:
+	int m_totalPages;
+	std::vector<int> m_checkedPages;
+	int m_initialPage;
+	bool m_initializing = false;
+	std::vector<int> m_resultPages;
+
+	CButton m_radioChecked;
+	CButton m_radioRange;
+	CButton m_radioCustom;
+	CButton m_radioAll;
+	CEdit m_editFrom;
+	CEdit m_editTo;
+	CEdit m_editCustom;
+	CComboBox m_comboSubset;
+	CButton m_checkReverse;
+	CStatic m_staticPreview;
+};
+
+BEGIN_MESSAGE_MAP(CPDFSelectPagesSaveDlg, CDialogEx)
+	ON_BN_CLICKED(IDC_SELPAGES_SCOPE_CHECKED, &CPDFSelectPagesSaveDlg::OnOptionChanged)
+	ON_BN_CLICKED(IDC_SELPAGES_SCOPE_RANGE, &CPDFSelectPagesSaveDlg::OnOptionChanged)
+	ON_BN_CLICKED(IDC_SELPAGES_SCOPE_CUSTOM, &CPDFSelectPagesSaveDlg::OnOptionChanged)
+	ON_BN_CLICKED(IDC_SELPAGES_SCOPE_ALL, &CPDFSelectPagesSaveDlg::OnOptionChanged)
+	ON_EN_CHANGE(IDC_SELPAGES_FROM, &CPDFSelectPagesSaveDlg::OnOptionChanged)
+	ON_EN_CHANGE(IDC_SELPAGES_TO, &CPDFSelectPagesSaveDlg::OnOptionChanged)
+	ON_EN_CHANGE(IDC_SELPAGES_CUSTOM_EDIT, &CPDFSelectPagesSaveDlg::OnOptionChanged)
+	ON_EN_SETFOCUS(IDC_SELPAGES_FROM, &CPDFSelectPagesSaveDlg::OnFocusRangeEdit)
+	ON_EN_SETFOCUS(IDC_SELPAGES_TO, &CPDFSelectPagesSaveDlg::OnFocusRangeEdit)
+	ON_EN_SETFOCUS(IDC_SELPAGES_CUSTOM_EDIT, &CPDFSelectPagesSaveDlg::OnFocusCustomEdit)
+	ON_CBN_SELCHANGE(IDC_SELPAGES_SUBSET_COMBO, &CPDFSelectPagesSaveDlg::OnOptionChanged)
+	ON_BN_CLICKED(IDC_SELPAGES_REVERSE, &CPDFSelectPagesSaveDlg::OnOptionChanged)
+END_MESSAGE_MAP()
+
+LRESULT CPDFEditDialog::OnAutoOpenSelectSave(WPARAM /*wParam*/, LPARAM /*lParam*/)
+{
+	m_autoOpenSelectSave = false;
+	OnBnClickedBtnSaveSelected();
+	return 0;
+}
+
+CString CPDFEditDialog::BuildDefaultSelectedPdfPath(const std::vector<int>& displayIndices) const
+{
+	CString dir;
+	CString baseName = _T("PDF文档");
+	if (!m_filePath.IsEmpty())
+	{
+		const int slash = max(m_filePath.ReverseFind(_T('\\')), m_filePath.ReverseFind(_T('/')));
+		if (slash >= 0)
+		{
+			dir = m_filePath.Left(slash + 1);
+			baseName = m_filePath.Mid(slash + 1);
+		}
+		else
+		{
+			baseName = m_filePath;
+		}
+		const int dot = baseName.ReverseFind(_T('.'));
+		if (dot > 0)
+			baseName = baseName.Left(dot);
+		if (baseName.IsEmpty())
+			baseName = _T("PDF文档");
+	}
+
+	CString suffix;
+	if (displayIndices.size() == 1)
+	{
+		suffix.Format(_T("_第%d页.pdf"), displayIndices.front() + 1);
+	}
+	else if (!displayIndices.empty())
+	{
+		bool isContiguousAscending = true;
+		for (size_t i = 1; i < displayIndices.size(); ++i)
+		{
+			if (displayIndices[i] != displayIndices[i - 1] + 1)
+			{
+				isContiguousAscending = false;
+				break;
+			}
+		}
+		if (isContiguousAscending)
+		{
+			suffix.Format(_T("_第%d-%d页.pdf"),
+				displayIndices.front() + 1, displayIndices.back() + 1);
+		}
+		else
+		{
+			suffix.Format(_T("_选页(共%d页).pdf"), static_cast<int>(displayIndices.size()));
+		}
+	}
+	else
+	{
+		suffix = _T("_选页.pdf");
+	}
+
+	return dir + baseName + suffix;
+}
+
+bool CPDFEditDialog::SavePagesToNewPdfFile(const std::vector<PageInfo>& pagesToExtract,
+	const CString& outputPath, CString& outErrorMsg)
+{
+	outErrorMsg.Empty();
+	if (!m_ctx || pagesToExtract.empty() || outputPath.IsEmpty())
+		return false;
+
 	pdf_write_options opts = pdf_default_write_options;
 	opts.do_garbage = 3;
 
 	volatile bool tempReady = false;
 	CString tempFilePath;
+	CString failedImagePath;
 	pdf_document* newPdf = nullptr;
 	fz_var(newPdf);
 	std::map<CString, fz_document*> openDocs;
@@ -2285,25 +2899,26 @@ void CPDFEditDialog::ExtractSelectedPages()
 
 	fz_try(m_ctx)
 	{
-		// 创建新的PDF文档
 		newPdf = pdf_create_document(m_ctx);
 
-		// 遍历要提取的页面
 		for (const auto& pageInfo : pagesToExtract)
 		{
 			if (IsImageFilePath(pageInfo.sourceFile))
 			{
+				failedImagePath = pageInfo.sourceFile;
 				InsertImagePageToPdf(m_ctx, newPdf, -1, pageInfo.sourceFile);
+				failedImagePath.Empty();
 			}
 			else
 			{
 				fz_document* sourceDoc = nullptr;
-
 				auto it = openDocs.find(pageInfo.sourceFile);
-				if (it != openDocs.end()) {
+				if (it != openDocs.end())
+				{
 					sourceDoc = it->second;
 				}
-				else {
+				else
+				{
 					sourceDoc = OpenAuthenticatedSource(pageInfo.sourceFile);
 					openDocs[pageInfo.sourceFile] = sourceDoc;
 				}
@@ -2315,7 +2930,7 @@ void CPDFEditDialog::ExtractSelectedPages()
 				if (!sourcePdf)
 					fz_throw(m_ctx, FZ_ERROR_GENERIC, "源文档不是有效的PDF格式");
 
-				// 每个源文档复用同一个 pdf_graft_map，避免每页重复拷贝中文字体/共享图像导致体积膨胀
+				// 每个源文档复用同一个 pdf_graft_map，避免重复拷贝中文字体与共享图像导致体积膨胀
 				pdf_graft_map* graftMap = nullptr;
 				auto mapIt = graftMaps.find(sourcePdf);
 				if (mapIt != graftMaps.end())
@@ -2330,57 +2945,212 @@ void CPDFEditDialog::ExtractSelectedPages()
 				pdf_graft_mapped_page(m_ctx, graftMap, -1, sourcePdf, pageInfo.sourcePageIndex);
 			}
 
-			// 应用旋转（如果有），支持继承自父级 /Pages 节点的 /Rotate 与负角度归一化
-			if (pageInfo.rotationAngle != 0) {
-				int newPageIndex = pdf_count_pages(m_ctx, newPdf) - 1;
+			// 应用旋转（支持继承自父级 /Pages 节点的 /Rotate 与负角度归一化）
+			if (pageInfo.rotationAngle != 0)
+			{
+				const int newPageIndex = pdf_count_pages(m_ctx, newPdf) - 1;
 				pdf_obj* pageObj = pdf_lookup_page_obj(m_ctx, newPdf, newPageIndex);
-				if (pageObj) {
+				if (pageObj)
+				{
 					pdf_obj* rotObj = pdf_dict_get_inheritable(m_ctx, pageObj, PDF_NAME(Rotate));
-					int originalRotate = rotObj ? pdf_to_int(m_ctx, rotObj) : 0;
-					int newRotate = ((originalRotate + pageInfo.rotationAngle) % 360 + 360) % 360;
+					const int originalRotate = rotObj ? pdf_to_int(m_ctx, rotObj) : 0;
+					const int newRotate = ((originalRotate + pageInfo.rotationAngle) % 360 + 360) % 360;
 					pdf_dict_put_int(m_ctx, pageObj, PDF_NAME(Rotate), newRotate);
 				}
 			}
 		}
 
-		// 先验证页数并写入临时文件；待 fz_always 释放源文件句柄后再替换目标文件。
+		// 先验证页数并写入临时文件；待 fz_always 释放源文件句柄后再替换目标文件
 		tempReady = WriteAndValidateTempPdf(m_ctx, newPdf, outputPath,
 			static_cast<int>(pagesToExtract.size()), opts, tempFilePath);
+		if (!tempReady)
+			outErrorMsg = _T("页面数量校验未通过，或无法写入临时PDF文件。");
 	}
 	fz_always(m_ctx)
 	{
-		for (auto& pair : graftMaps) {
-			if (pair.second) {
+		for (auto& pair : graftMaps)
+		{
+			if (pair.second)
 				pdf_drop_graft_map(m_ctx, pair.second);
-			}
 		}
 		graftMaps.clear();
 
-		// 清理：关闭所有打开的源文档
-		for (auto& pair : openDocs) {
-			if (pair.second) {
+		for (auto& pair : openDocs)
+		{
+			if (pair.second)
 				fz_drop_document(m_ctx, pair.second);
-			}
 		}
 		openDocs.clear();
 
-		// 清理新文档
-		if (newPdf) {
+		if (newPdf)
+		{
 			pdf_drop_document(m_ctx, newPdf);
 			newPdf = nullptr;
 		}
 	}
 	fz_catch(m_ctx)
 	{
+		const char* errMsg = fz_caught_message(m_ctx);
+		const CString errText = errMsg ? CString(CA2W(errMsg, CP_UTF8)) : _T("未知错误");
+		if (!failedImagePath.IsEmpty())
+		{
+			outErrorMsg.Format(_T("无法处理图片页面：%s\nMuPDF错误：%s"),
+				static_cast<LPCTSTR>(failedImagePath), static_cast<LPCTSTR>(errText));
+		}
+		else
+		{
+			outErrorMsg.Format(_T("MuPDF错误：%s"), static_cast<LPCTSTR>(errText));
+		}
+#ifdef _DEBUG
+		TRACE(_T("SavePagesToNewPdfFile failed: %s\n"), static_cast<LPCTSTR>(outErrorMsg));
+#endif
 		tempReady = false;
 	}
 
-	const bool success = tempReady && FinalizeValidatedPdf(
+	if (!tempReady)
+		return false;
+
+	const bool moved = FinalizeValidatedPdf(
 		tempFilePath, outputPath, m_onBeforeReplaceTarget, m_onAfterReplaceTarget);
-	MessageBox(success ? _T("页面提取成功！") :
-		_T("页面提取失败。请检查源文件、页面数量及保存位置。"),
-		success ? _T("提示") : _T("错误"),
-		MB_OK | (success ? MB_ICONINFORMATION : MB_ICONERROR));
+	if (!moved && outErrorMsg.IsEmpty())
+	{
+		outErrorMsg = _T("目标文件正在被其他程序占用或无写入权限，无法保存。");
+	}
+	return moved;
+}
+
+bool CPDFEditDialog::PromptAndSavePagesAsNewPdf(const std::vector<int>& displayIndices)
+{
+	if (displayIndices.empty())
+	{
+		MessageBox(_T("请先选择至少 1 页再保存为新PDF！"), _T("提示"), MB_OK | MB_ICONWARNING);
+		return false;
+	}
+
+	std::vector<const PageInfo*> activePages;
+	activePages.reserve(m_pages.size());
+	for (const auto& page : m_pages)
+	{
+		if (!page.isDeleted)
+			activePages.push_back(&page);
+	}
+
+	std::vector<PageInfo> pagesToExtract;
+	pagesToExtract.reserve(displayIndices.size());
+	for (int displayIdx : displayIndices)
+	{
+		if (displayIdx >= 0 && displayIdx < static_cast<int>(activePages.size()))
+			pagesToExtract.push_back(*activePages[static_cast<size_t>(displayIdx)]);
+	}
+	if (pagesToExtract.empty())
+	{
+		MessageBox(_T("所选页码无效，请重新选择页面。"), _T("提示"), MB_OK | MB_ICONWARNING);
+		return false;
+	}
+
+	CString defaultPath = BuildDefaultSelectedPdfPath(displayIndices);
+	CString outputPath;
+	for (;;)
+	{
+		CFileDialog saveDlg(FALSE, _T("pdf"), defaultPath,
+			OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
+			_T("PDF文件 (*.pdf)|*.pdf||"), this);
+
+		if (saveDlg.DoModal() != IDOK)
+			return false;
+
+		outputPath = saveDlg.GetPathName();
+		const CString normalizedOutput = NormalizePathForCompare(outputPath);
+
+		if (!m_filePath.IsEmpty() &&
+			normalizedOutput.CompareNoCase(NormalizePathForCompare(m_filePath)) == 0)
+		{
+			MessageBox(_T("“选择页面保存为新PDF”不能直接覆盖当前正在编辑的原文件。\n请指定一个新的PDF文件名保存，以保护原文档完整。"),
+				_T("提示"), MB_OK | MB_ICONWARNING);
+			defaultPath = BuildDefaultSelectedPdfPath(displayIndices);
+			continue;
+		}
+
+		bool conflictsWithSource = false;
+		for (const auto& page : m_pages)
+		{
+			if (!page.isDeleted && !page.sourceFile.IsEmpty() &&
+				normalizedOutput.CompareNoCase(NormalizePathForCompare(page.sourceFile)) == 0)
+			{
+				conflictsWithSource = true;
+				break;
+			}
+		}
+		if (conflictsWithSource)
+		{
+			MessageBox(_T("不能直接覆盖当前编辑列表正在引用的已导入源文件。\n请选择其他文件名保存为新PDF。"),
+				_T("提示"), MB_OK | MB_ICONWARNING);
+			defaultPath = BuildDefaultSelectedPdfPath(displayIndices);
+			continue;
+		}
+		break;
+	}
+
+	CString errorMsg;
+	if (SavePagesToNewPdfFile(pagesToExtract, outputPath, errorMsg))
+	{
+		m_savedFilePath = outputPath;
+		MessageBox(_T("所选页面已成功保存为新的PDF！"), _T("提示"), MB_OK | MB_ICONINFORMATION);
+		KillTimer(TIMER_VISIBLE_THUMBNAILS);
+		EndDialog(IDOK);
+		return true;
+	}
+
+	CString fullMsg = _T("保存为新PDF失败！");
+	if (!errorMsg.IsEmpty())
+		fullMsg += _T("\n\n详细原因：\n") + errorMsg;
+	MessageBox(fullMsg, _T("错误"), MB_OK | MB_ICONERROR);
+	return false;
+}
+
+void CPDFEditDialog::OnBnClickedBtnSaveSelected()
+{
+	int activeCount = 0;
+	for (const auto& page : m_pages)
+	{
+		if (!page.isDeleted)
+			++activeCount;
+	}
+	if (activeCount <= 0)
+	{
+		MessageBox(_T("当前没有可保存的页面。"), _T("提示"), MB_OK | MB_ICONINFORMATION);
+		return;
+	}
+
+	const std::vector<int> checkedIndices = GetSelectedDisplayIndices();
+	const int initialPage = !checkedIndices.empty() ?
+		checkedIndices.front() :
+		max(0, min(m_initialCurrentPage, activeCount - 1));
+
+	CPDFSelectPagesSaveDlg selDlg(activeCount, checkedIndices, initialPage, this);
+	if (selDlg.DoModal() != IDOK)
+		return;
+
+	const std::vector<int>& finalPages = selDlg.GetSelectedPagesZeroBased();
+	std::vector<int> uniqueSortedForHighlight = finalPages;
+	std::sort(uniqueSortedForHighlight.begin(), uniqueSortedForHighlight.end());
+	uniqueSortedForHighlight.erase(
+		std::unique(uniqueSortedForHighlight.begin(), uniqueSortedForHighlight.end()),
+		uniqueSortedForHighlight.end());
+	ApplySelectedDisplayIndices(uniqueSortedForHighlight);
+
+	PromptAndSavePagesAsNewPdf(finalPages);
+}
+
+void CPDFEditDialog::ExtractSelectedPages()
+{
+	const std::vector<int> selectedIndices = GetSelectedDisplayIndices();
+	if (selectedIndices.empty())
+	{
+		MessageBox(_T("请先勾选至少 1 页进行保存！"), _T("提示"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	PromptAndSavePagesAsNewPdf(selectedIndices);
 }
 
 // ========== 交换功能 ==========
@@ -2535,12 +3305,12 @@ void CPDFEditDialog::OnNMRClick(NMHDR* pNMHDR, LRESULT* pResult)
 			menu.AppendMenu(MF_STRING, 5, _T("交换这两页的位置"));
 		}
 
-		// 添加提取页面菜单项
+		// 添加选页保存为新PDF菜单项
 		CString extractText;
 		if (selectedCount > 1) {
-			extractText.Format(_T("提取选中的 %d 页为新PDF"), selectedCount);
+			extractText.Format(_T("将选中的 %d 页保存为新PDF..."), selectedCount);
 		} else {
-			extractText = _T("提取此页为新PDF");
+			extractText = _T("将此页保存为新PDF...");
 		}
 		menu.AppendMenu(MF_STRING, 6, extractText);
 		menu.AppendMenu(MF_STRING, 7, _T("导出为图片 / 长图..."));
@@ -3540,11 +4310,18 @@ void CPDFEditDialog::OnNMClick(NMHDR* pNMHDR, LRESULT* pResult)
 // 列表选择变化
 void CPDFEditDialog::OnItemChanged(NMHDR* pNMHDR, LRESULT* pResult)
 {
-	UpdateInfoBar();
 	*pResult = 0;
+	if (m_batchSelecting)
+		return;
+	NMLISTVIEW* pNMLV = reinterpret_cast<NMLISTVIEW*>(pNMHDR);
+	if (pNMLV && (pNMLV->uChanged & LVIF_STATE) &&
+		((pNMLV->uOldState ^ pNMLV->uNewState) & LVIS_SELECTED))
+	{
+		UpdateInfoBar();
+	}
 }
 
-// 自定义绘制缩略图项：清晰呈现多选高亮边框与拖拽落点指示线
+// 自定义绘制缩略图项：清晰呈现多选高亮边框、右上角可视化勾选框与拖拽落点指示线
 void CPDFEditDialog::OnCustomDraw(NMHDR* pNMHDR, LRESULT* pResult)
 {
 	NMLVCUSTOMDRAW* pDraw = reinterpret_cast<NMLVCUSTOMDRAW*>(pNMHDR);
@@ -3592,6 +4369,52 @@ void CPDFEditDialog::OnCustomDraw(NMHDR* pNMHDR, LRESULT* pResult)
 		dc.Rectangle(&cardRect);
 		dc.SelectObject(oldBrush);
 		dc.SelectObject(oldPen);
+	}
+
+	// 在卡片右上角绘制可视化勾选框（无需按住 Ctrl，单点即可勾选/取消多页）
+	if (!m_isDragging)
+	{
+		Gdiplus::Graphics graphics(dc.GetSafeHdc());
+		graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+		const float boxX = static_cast<float>(icon.left + PAGE_CHECKBOX_RECT.left) + 0.5f;
+		const float boxY = static_cast<float>(icon.top + PAGE_CHECKBOX_RECT.top) + 0.5f;
+		const float boxW = static_cast<float>(PAGE_CHECKBOX_RECT.Width() - 1);
+		const float boxH = static_cast<float>(PAGE_CHECKBOX_RECT.Height() - 1);
+		const float radius = 5.0f;
+
+		Gdiplus::GraphicsPath boxPath;
+		boxPath.AddArc(boxX, boxY, radius * 2, radius * 2, 180, 90);
+		boxPath.AddArc(boxX + boxW - radius * 2, boxY, radius * 2, radius * 2, 270, 90);
+		boxPath.AddArc(boxX + boxW - radius * 2, boxY + boxH - radius * 2, radius * 2, radius * 2, 0, 90);
+		boxPath.AddArc(boxX, boxY + boxH - radius * 2, radius * 2, radius * 2, 90, 90);
+		boxPath.CloseFigure();
+
+		if (isSelected)
+		{
+			Gdiplus::SolidBrush fillBrush(Gdiplus::Color(255, 33, 150, 243));
+			Gdiplus::Pen borderPen(Gdiplus::Color(255, 25, 118, 210), 1.5f);
+			graphics.FillPath(&fillBrush, &boxPath);
+			graphics.DrawPath(&borderPen, &boxPath);
+
+			Gdiplus::Pen checkPen(Gdiplus::Color(255, 255, 255, 255), 2.5f);
+			checkPen.SetStartCap(Gdiplus::LineCapRound);
+			checkPen.SetEndCap(Gdiplus::LineCapRound);
+			checkPen.SetLineJoin(Gdiplus::LineJoinRound);
+			const Gdiplus::PointF checkPts[3] = {
+				Gdiplus::PointF(boxX + boxW * 0.23f, boxY + boxH * 0.52f),
+				Gdiplus::PointF(boxX + boxW * 0.43f, boxY + boxH * 0.72f),
+				Gdiplus::PointF(boxX + boxW * 0.78f, boxY + boxH * 0.30f)
+			};
+			graphics.DrawLines(&checkPen, checkPts, 3);
+		}
+		else
+		{
+			Gdiplus::SolidBrush fillBrush(Gdiplus::Color(235, 255, 255, 255));
+			Gdiplus::Pen borderPen(Gdiplus::Color(255, 160, 174, 190), 1.6f);
+			graphics.FillPath(&fillBrush, &boxPath);
+			graphics.DrawPath(&borderPen, &boxPath);
+		}
 	}
 
 	// 绘制拖拽落点竖线指示条

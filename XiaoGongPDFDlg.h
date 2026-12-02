@@ -58,6 +58,7 @@ public:
 	afx_msg void OnMenuDocProperties();
 	afx_msg void OnMenuSavePdf();
 	afx_msg void OnMenuSavePdfAs();
+	afx_msg void OnMenuSaveSelectedPdf();
 	afx_msg void OnMenuPageLayout(UINT nID);
 	afx_msg void OnBtnPageLayout();
 	afx_msg void OnBtnAnnotate();
@@ -396,6 +397,7 @@ protected:
 
 	// 编辑与目录侧栏相关函数
 	afx_msg void OnBtnEdit();
+	void OpenEditDialog(bool autoOpenSelectSave = false);
 	afx_msg void OnCheckThumbnail();
 	void ToggleThumbnailPanel();
 

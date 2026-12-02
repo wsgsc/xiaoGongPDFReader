@@ -37,6 +37,11 @@ public:
 	enum { IDD = IDD_PDF_EDIT_DIALOG };
 
 	CString GetSavedFilePath() const { return m_savedFilePath; }
+	void SetInitialSelectSaveMode(bool autoOpen, int currentPageZeroBased = 0)
+	{
+		m_autoOpenSelectSave = autoOpen;
+		m_initialCurrentPage = currentPageZeroBased;
+	}
 	void SetTargetFileHandlers(
 		std::function<void(const CString&)> onBeforeReplace,
 		std::function<void(const CString&, bool)> onAfterReplace)
@@ -68,13 +73,20 @@ private:
 	// 控件
 	CListCtrl m_thumbnailList;
 	CButton m_btnSave;
+	CButton m_btnSaveSelected;
 	CButton m_btnReset;
 	CButton m_btnPreview;
 	CButton m_btnUndo;
 	CButton m_btnRedo;
 	CButton m_btnAddPDF;
+	CButton m_btnSelectAll;
+	CButton m_btnInvertSel;
+	CButton m_btnClearSel;
 	CButton m_btnExportImg;
 	CStatic m_staticInfo;
+	bool m_autoOpenSelectSave = false;
+	int m_initialCurrentPage = 0;
+	bool m_batchSelecting = false;
 
 	// 页面数据
 	std::vector<PageInfo> m_pages;
@@ -146,9 +158,13 @@ private:
 	HBITMAP RenderPreviewBitmap(const CString& sourceFile, int pageIndex, int rotationAngle = 0);
 	void RefreshThumbnailList();
 	void UpdateInfoBar();
+	void UpdateSelectionButtons();
 	HBITMAP CreateActionThumbnail(HBITMAP hThumbnail, int currentPos, int originalPos);
 	int GetPageIndex(int displayIndex) const;
 	int HitPageAction(int displayIndex, CPoint point);
+	bool HitPageCheckbox(int displayIndex, CPoint point) const;
+	std::vector<int> GetSelectedDisplayIndices() const;
+	void ApplySelectedDisplayIndices(const std::vector<int>& displayIndices);
 	void RotatePage(int displayIndex, int angle);
 
 	// 拖拽功能
@@ -182,8 +198,17 @@ private:
 
 	// 保存与导出图片功能
 	afx_msg void OnBnClickedBtnSave();
+	afx_msg void OnBnClickedBtnSaveSelected();
+	afx_msg void OnBnClickedBtnSelectAll();
+	afx_msg void OnBnClickedBtnInvertSel();
+	afx_msg void OnBnClickedBtnClearSel();
 	afx_msg void OnBnClickedBtnExportImages();
+	afx_msg LRESULT OnAutoOpenSelectSave(WPARAM wParam, LPARAM lParam);
 	void ExportEditedPagesToImages(bool preferSelectedRange);
+	bool PromptAndSavePagesAsNewPdf(const std::vector<int>& displayIndices);
+	bool SavePagesToNewPdfFile(const std::vector<PageInfo>& pagesToExtract,
+		const CString& outputPath, CString& outErrorMsg);
+	CString BuildDefaultSelectedPdfPath(const std::vector<int>& displayIndices) const;
 	bool SaveToNewFile(const CString& newFilePath);
 
 	// 添加PDF功能
