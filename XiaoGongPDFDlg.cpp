@@ -507,7 +507,7 @@ void CXiaoGongPDFDlg::SetControlsVisible(bool visible)
 		&m_btnCloseWindow, &m_btnFirst, &m_btnPrevPage, &m_btnNextPage,
 		&m_btnLast, &m_btnPrint, &m_btnSnapshot, &m_btnPageLayout, &m_btnAnnotate,
 		&m_btnFullscreen, &m_btnRotateLeft, &m_btnRotateRight,
-		&m_btnEdit, &m_editCurrent, &m_pageTotal,
+		&m_btnEdit, &m_btnCompress, &m_editCurrent, &m_pageTotal,
 		&m_statusBar, &m_zoomStatus, &m_btnOutline,
 		&m_searchPopup, &m_editSearch, &m_searchMatchCount,
 		&m_btnFind, &m_btnPrevMatch, &m_btnNextMatch, &m_btnCloseSearchPopup,
@@ -722,6 +722,7 @@ BEGIN_MESSAGE_MAP(CXiaoGongPDFDlg, CDialogEx)
 	ON_BN_CLICKED(IDC_BTN_ROTATE_LEFT, &CXiaoGongPDFDlg::OnBtnRotateLeft)
 	ON_BN_CLICKED(IDC_BTN_ROTATE_RIGHT, &CXiaoGongPDFDlg::OnBtnRotateRight)
 	ON_BN_CLICKED(IDC_BTN_EDIT, &CXiaoGongPDFDlg::OnBtnEdit)
+	ON_BN_CLICKED(IDC_BTN_COMPRESS, &CXiaoGongPDFDlg::OnBtnCompress)
 	ON_BN_CLICKED(IDC_CHECK_THUMBNAIL, &CXiaoGongPDFDlg::OnCheckThumbnail)
 	ON_EN_CHANGE(IDC_EDIT_CURRENT, &CXiaoGongPDFDlg::OnEnChangeEditCurrent)
 	ON_EN_KILLFOCUS(IDC_EDIT_CURRENT, &CXiaoGongPDFDlg::OnEditCurrentKillFocus)
@@ -1029,7 +1030,7 @@ void CXiaoGongPDFDlg::RebuildDpiResources()
 		&m_btnPageLayout, &m_btnAnnotate, &m_btnOpen, &m_btnZoomOut, &m_btnFitWidth,
 		&m_btnFitPage, &m_btnZoomIn, &m_btnMore, &m_btnMinimize, &m_btnMaximize,
 		&m_btnCloseWindow, &m_btnLast, &m_btnFullscreen, &m_btnRotateLeft,
-		&m_btnRotateRight, &m_btnEdit, &m_btnFind, &m_btnPrevMatch, &m_btnNextMatch,
+		&m_btnRotateRight, &m_btnEdit, &m_btnCompress, &m_btnFind, &m_btnPrevMatch, &m_btnNextMatch,
 		&m_editCurrent, &m_pageTotal, &m_editSearch, &m_statusBar, &m_zoomStatus,
 		&m_outlineTree, &m_searchResultsHeader, &m_searchResultsList, &m_searchMatchCount
 	};
@@ -1045,7 +1046,7 @@ void CXiaoGongPDFDlg::RebuildDpiResources()
 		&m_btnFirst, &m_btnPrevPage, &m_btnNextPage, &m_btnLast,
 		&m_btnPrint, &m_btnSnapshot, &m_btnPageLayout, &m_btnAnnotate,
 		&m_btnFullscreen, &m_btnRotateLeft, &m_btnRotateRight,
-		&m_btnEdit, &m_btnOutline, &m_btnFind, &m_btnPrevMatch,
+		&m_btnEdit, &m_btnCompress, &m_btnOutline, &m_btnFind, &m_btnPrevMatch,
 		&m_btnNextMatch, &m_btnCloseSearchPopup, &m_btnCloseSearchResults
 	};
 	for (CCustomButton* pBtn : allButtons)
@@ -1284,6 +1285,8 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 		CRect(0, 0, btnH, btnH), this, IDC_BTN_PAGE_LAYOUT);
 	m_btnAnnotate.Create(_T("批注"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
 		CRect(0, 0, btnH, btnH), this, IDC_BTN_ANNOTATE);
+	m_btnCompress.Create(_T("压缩"), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_OWNERDRAW,
+		CRect(0, 0, btnH, btnH), this, IDC_BTN_COMPRESS);
 	for (auto& divider : m_toolbarDividers)
 	{
 		divider.Create(_T(""), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_ETCHEDVERT,
@@ -1350,6 +1353,7 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 	m_btnRotateLeft.SetColors(normal, hover, pressed);
 	m_btnRotateRight.SetColors(normal, hover, pressed);
 	m_btnEdit.SetColors(normal, hover, pressed);
+	m_btnCompress.SetColors(normal, hover, pressed);
 	m_btnSnapshot.SetColors(normal, hover, pressed);
 	m_btnPageLayout.SetColors(normal, hover, pressed);
 	m_btnAnnotate.SetColors(normal, hover, pressed);
@@ -1364,6 +1368,7 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 	m_btnRotateLeft.SetTextColor(RGB(32, 33, 36));
 	m_btnRotateRight.SetTextColor(RGB(32, 33, 36));
 	m_btnEdit.SetTextColor(RGB(32, 33, 36));
+	m_btnCompress.SetTextColor(RGB(32, 33, 36));
 	m_btnSnapshot.SetTextColor(RGB(32, 33, 36));
 	m_btnPageLayout.SetTextColor(RGB(32, 33, 36));
 	m_btnAnnotate.SetTextColor(RGB(32, 33, 36));
@@ -1946,6 +1951,7 @@ void CXiaoGongPDFDlg::layoutToolbar(int cx)
 	const int normFullRightWidth = (normIconW + normBtnGap + normIconW + normBtnGap + S(68)) +
 		normGroupGap + normIconW + normGroupGap + normIconW + normGroupGap + normIconW +
 		normGroupGap + normIconW + normGroupGap + normIconW + normGroupGap + normIconW +
+		normGroupGap + normIconW +
 		normGroupGap + (normIconW + normBtnGap + normIconW) + normGroupGap + normIconW +
 		normGroupGap + S(76);
 	const bool compact = (normLeftBudget < normFullLeftWidth || normRightBudget < normFullRightWidth);
@@ -2060,6 +2066,7 @@ void CXiaoGongPDFDlg::layoutToolbar(int cx)
 	bool showRotate = true;
 	bool showAnnotate = true;
 	bool showEdit = true;
+	bool showCompress = true;
 	bool showSnapshot = true;
 	bool showFirstLast = true;
 	bool showFullscreen = true;
@@ -2097,6 +2104,8 @@ void CXiaoGongPDFDlg::layoutToolbar(int cx)
 			addGroup(iconWidth);
 		if (showEdit)
 			addGroup(iconWidth);
+		if (showCompress)
+			addGroup(iconWidth);
 		if (showSnapshot)
 			addGroup(iconWidth);
 		if (showFirstLast)
@@ -2115,6 +2124,8 @@ void CXiaoGongPDFDlg::layoutToolbar(int cx)
 		showSnapshot = false;
 	if (calcRightWidth() > rightBudget)
 		showPrint = false;
+	if (calcRightWidth() > rightBudget)
+		showCompress = false;
 	if (calcRightWidth() > rightBudget)
 		showEdit = false;
 	if (calcRightWidth() > rightBudget)
@@ -2143,6 +2154,7 @@ void CXiaoGongPDFDlg::layoutToolbar(int cx)
 	m_btnRotateRight.ShowWindow(showRotate ? SW_SHOW : SW_HIDE);
 	m_btnAnnotate.ShowWindow(showAnnotate ? SW_SHOW : SW_HIDE);
 	m_btnEdit.ShowWindow(showEdit ? SW_SHOW : SW_HIDE);
+	m_btnCompress.ShowWindow(showCompress ? SW_SHOW : SW_HIDE);
 	m_btnSnapshot.ShowWindow(showSnapshot ? SW_SHOW : SW_HIDE);
 	m_btnFirst.ShowWindow(showFirstLast ? SW_SHOW : SW_HIDE);
 	m_btnLast.ShowWindow(showFirstLast ? SW_SHOW : SW_HIDE);
@@ -2210,6 +2222,12 @@ void CXiaoGongPDFDlg::layoutToolbar(int cx)
 	{
 		beginRightGroup();
 		m_btnEdit.MoveWindow(rightX, btnY, iconWidth, BTN_HEIGHT);
+		rightX += iconWidth;
+	}
+	if (showCompress)
+	{
+		beginRightGroup();
+		m_btnCompress.MoveWindow(rightX, btnY, iconWidth, BTN_HEIGHT);
 		rightX += iconWidth;
 	}
 	if (showSnapshot)
@@ -2923,6 +2941,315 @@ void CXiaoGongPDFDlg::OpenEditDialog(bool autoOpenSelectSave)
 	}
 }
 
+void CXiaoGongPDFDlg::OnBtnCompress()
+{
+	CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
+	{
+		MessageBox(_T("请先打开需要压缩的 PDF 文档。"), _T("提示"), MB_OK | MB_ICONINFORMATION);
+		return;
+	}
+
+	FinishInlineTextAnnot(false);
+	CancelAreaCaptureMode(false);
+
+	pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
+		return;
+
+	if (pDoc->HasUnsavedAnnotations())
+	{
+		CString prompt;
+		prompt.Format(
+			_T("文档 \"%s\" 含有尚未写回原文件的批注修改。\n\n是否先保存批注到原文件后再进行压缩？\n（选择“否”将直接基于磁盘上的原文件压缩）"),
+			pDoc->GetFileName().GetString());
+		const int choice = MessageBox(prompt, _T("未保存批注提示"), MB_YESNOCANCEL | MB_ICONQUESTION);
+		if (choice == IDCANCEL)
+			return;
+		if (choice == IDYES)
+		{
+			if (!SaveDocumentEdits(pDoc, false))
+				return;
+			pDoc = GetActiveDocument();
+			if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
+				return;
+		}
+	}
+
+	pDoc->SetPanOffset(CPoint(pDoc->GetHorizontalScrollPosition(), 0));
+	pDoc->SaveCurrentPageZoomState();
+	CleanupSearches();
+
+	ScopedFileWatchSuspend suspendFileWatch(this);
+
+	const CString sourceFilePath = pDoc->GetFilePath();
+	const CString displayFileName = pDoc->GetFileName();
+	const int totalPages = pDoc->GetTotalPages();
+	std::vector<char> docPassword = pDoc->GetPassword();
+	const std::map<int, int> viewerRotations = pDoc->GetPageRotations();
+
+	struct LockedCompressDocState
+	{
+		CPDFDocument* doc = nullptr;
+		bool wasActive = false;
+		int savedPage = 0;
+		ZoomMode savedZoomMode = ZOOM_CUSTOM;
+		float savedCustomZoom = 1.0f;
+		float savedUniformScale = 0.0f;
+		int savedScroll = 0;
+		int savedScrollH = 0;
+		PageLayoutMode savedLayoutMode = LAYOUT_SINGLE_CONTINUOUS;
+		std::map<int, int> savedRotations;
+		std::vector<ReadingHistoryEntry> savedBackHistory;
+		std::vector<ReadingHistoryEntry> savedForwardHistory;
+		bool savedUnsavedAnnots = false;
+		CString filePath;
+		std::vector<char> password;
+	};
+	std::vector<LockedCompressDocState> lockedDocs;
+
+	PDFCompressResult compResult;
+	const bool compressedOk = RunCompressDocumentDialog(
+		this,
+		sourceFilePath,
+		displayFileName,
+		totalPages,
+		docPassword,
+		viewerRotations,
+		[&](const CString& replacePath)
+		{
+			lockedDocs.clear();
+			const CString normReplace = NormalizeFullFilePath(replacePath);
+			if (normReplace.IsEmpty())
+				return;
+
+			for (int i = 0; i < static_cast<int>(m_documents.size()); ++i)
+			{
+				CPDFDocument* openDoc = m_documents[i];
+				if (!openDoc || !openDoc->IsOpen())
+					continue;
+				if (NormalizeFullFilePath(openDoc->GetFilePath()).CompareNoCase(normReplace) != 0)
+					continue;
+
+				const bool isActive = (i == m_activeDocIndex);
+				if (isActive)
+				{
+					ClearSelection();
+					InvalidateLinkCache();
+					CleanupBitmap();
+					m_layoutEngine.Clear();
+				}
+
+				LockedCompressDocState st;
+				st.doc = openDoc;
+				st.wasActive = isActive;
+				st.savedPage = openDoc->GetCurrentPage();
+				st.savedZoomMode = openDoc->GetZoomMode();
+				st.savedCustomZoom = openDoc->GetCustomZoom();
+				st.savedUniformScale = openDoc->GetUniformScale();
+				st.savedScroll = openDoc->GetScrollPosition();
+				st.savedScrollH = openDoc->GetHorizontalScrollPosition();
+				st.savedLayoutMode = openDoc->GetLayoutMode();
+				st.savedRotations = openDoc->GetPageRotations();
+				st.savedBackHistory = openDoc->GetBackHistory();
+				st.savedForwardHistory = openDoc->GetForwardHistory();
+				st.savedUnsavedAnnots = openDoc->HasUnsavedAnnotations();
+				st.filePath = openDoc->GetFilePath();
+				st.password = openDoc->GetPassword();
+				lockedDocs.push_back(std::move(st));
+
+				openDoc->CloseDocument();
+			}
+		},
+		[&](const CString& /*replacePath*/, bool moved)
+		{
+			std::vector<CPDFDocument*> failedDocs;
+			for (auto& st : lockedDocs)
+			{
+				if (!st.doc || st.filePath.IsEmpty())
+					continue;
+
+				const int utf8Len = WideCharToMultiByte(CP_UTF8, 0, st.filePath, -1, NULL, 0, NULL, NULL);
+				std::vector<char> utf8Path(static_cast<size_t>(max(1, utf8Len)), 0);
+				WideCharToMultiByte(CP_UTF8, 0, st.filePath, -1, utf8Path.data(), utf8Len, NULL, NULL);
+				const char* pwd = st.password.empty() ? nullptr : st.password.data();
+
+				const bool reopened = (st.doc->OpenDocument(utf8Path.data(), pwd) == PDFOpenResult::Success);
+				if (!st.password.empty())
+					SecureZeroMemory(st.password.data(), st.password.size());
+
+				if (reopened)
+				{
+					const int reopenedPages = st.doc->GetTotalPages();
+					const int clampedPage = max(0, min(st.savedPage, max(0, reopenedPages - 1)));
+					st.doc->SetCurrentPage(clampedPage);
+					st.doc->RestoreReadingZoom(st.savedZoomMode, st.savedCustomZoom, st.savedUniformScale);
+					st.doc->SetScrollPosition(st.savedScroll);
+					st.doc->SetHorizontalScrollPosition(st.savedScrollH);
+					st.doc->SetLayoutMode(st.savedLayoutMode);
+					st.doc->RestoreNavigationHistory(
+						std::move(st.savedBackHistory), std::move(st.savedForwardHistory));
+
+					if (moved)
+					{
+						st.doc->SetUnsavedAnnotations(false);
+						CReadingSessionStore::ClearSavedRotations(st.filePath);
+						SaveReadingPosition(st.doc);
+					}
+					else
+					{
+						st.doc->SetUnsavedAnnotations(st.savedUnsavedAnnots);
+						for (const auto& rotPair : st.savedRotations)
+						{
+							if (rotPair.first >= 0 && rotPair.first < reopenedPages)
+								st.doc->SetPageRotation(rotPair.first, rotPair.second);
+						}
+					}
+				}
+				else
+				{
+					failedDocs.push_back(st.doc);
+				}
+
+				if (st.wasActive && st.doc->IsOpen())
+				{
+					BindActiveDocumentToUI();
+					ClearSearchResults();
+					if (st.doc->GetUniformScale() <= 0.0f)
+					{
+						CalculatePagePositions(true);
+					}
+					else
+					{
+						const ZoomMode zm = st.doc->GetZoomMode();
+						CalculatePagePositions(zm == ZOOM_FIT_WIDTH || zm == ZOOM_FIT_PAGE);
+					}
+					UpdateScrollBar();
+					RenderVisiblePages();
+					m_sidebarSyncedDoc = nullptr;
+					SyncSidebarForActiveDocument();
+					UpdateDocumentDirtyTitle();
+					UpdatePageControls();
+					UpdateStatusBar();
+				}
+				else if (st.doc->IsOpen())
+				{
+					st.doc->TrimInactiveCaches(true);
+				}
+			}
+			lockedDocs.clear();
+
+			for (CPDFDocument* pFailedDoc : failedDocs)
+			{
+				auto it = std::find(m_documents.begin(), m_documents.end(), pFailedDoc);
+				if (it != m_documents.end())
+					CloseDocument(static_cast<int>(it - m_documents.begin()), false);
+			}
+		},
+		compResult);
+
+	if (!docPassword.empty())
+		SecureZeroMemory(docPassword.data(), docPassword.size());
+
+	if (!compressedOk)
+	{
+		if (!compResult.cancelled && !compResult.errorMessage.IsEmpty())
+			MessageBox(compResult.errorMessage, _T("压缩失败"), MB_OK | MB_ICONERROR);
+		return;
+	}
+
+	const CString normOut = NormalizeFullFilePath(compResult.outputFilePath);
+	int existingTabIndex = -1;
+	for (int i = 0; i < static_cast<int>(m_documents.size()); ++i)
+	{
+		if (m_documents[i] &&
+			NormalizeFullFilePath(m_documents[i]->GetFilePath()).CompareNoCase(normOut) == 0)
+		{
+			existingTabIndex = i;
+			break;
+		}
+	}
+
+	const CString origSizeStr = FormatPdfFileSizeText(compResult.originalBytes);
+	const CString newSizeStr = FormatPdfFileSizeText(compResult.compressedBytes);
+
+	if (compResult.keptOriginalFile)
+	{
+		SetStatusBarMessage(_T("该 PDF 内部数据已高度精简，无需进一步压缩"));
+		CString infoMsg;
+		if (existingTabIndex >= 0)
+		{
+			infoMsg.Format(
+				_T("该 PDF 内部图像与结构已高度精简，当前档位下无可继续缩减体积（文件大小保持 %s）。"),
+				origSizeStr.GetString());
+			MessageBox(infoMsg, _T("压缩结果"), MB_OK | MB_ICONINFORMATION);
+		}
+		else
+		{
+			infoMsg.Format(
+				_T("该 PDF 内部图像与结构已高度精简，当前档位下无可继续缩减体积（文件大小保持 %s）。\n已为您保存原质量副本至：\n%s"),
+				origSizeStr.GetString(),
+				compResult.outputFilePath.GetString());
+			MessageBox(infoMsg, _T("压缩结果"), MB_OK | MB_ICONINFORMATION);
+		}
+		return;
+	}
+
+	const uint64_t savedBytes = (compResult.originalBytes > compResult.compressedBytes) ?
+		(compResult.originalBytes - compResult.compressedBytes) : 0;
+	const double savedPercent = (compResult.originalBytes > 0 && savedBytes > 0) ?
+		(static_cast<double>(savedBytes) * 100.0 / static_cast<double>(compResult.originalBytes)) : 0.0;
+	const CString savedSizeStr = FormatPdfFileSizeText(savedBytes);
+
+	CString statusSummary;
+	if (savedBytes > 0)
+	{
+		statusSummary.Format(_T("PDF 压缩完成：%s → %s（减小 %.1f%%）"),
+			origSizeStr.GetString(), newSizeStr.GetString(), savedPercent);
+	}
+	else
+	{
+		statusSummary.Format(_T("PDF 压缩完成：当前大小 %s"), newSizeStr.GetString());
+	}
+
+	if (existingTabIndex >= 0)
+	{
+		if (existingTabIndex != m_activeDocIndex)
+		{
+			if (m_tabCtrl.GetSafeHwnd())
+				m_tabCtrl.SetCurSel(existingTabIndex);
+			SwitchToDocument(existingTabIndex);
+		}
+		SetStatusBarMessage(statusSummary);
+
+		CString doneMsg;
+		doneMsg.Format(
+			_T("PDF 压缩完成并已更新当前文档！\n\n原始大小：%s\n压缩后大小：%s\n减小体积：%s（%.1f%%）"),
+			origSizeStr.GetString(),
+			newSizeStr.GetString(),
+			savedSizeStr.GetString(),
+			savedPercent);
+		MessageBox(doneMsg, _T("压缩完成"), MB_OK | MB_ICONINFORMATION);
+	}
+	else
+	{
+		SetStatusBarMessage(statusSummary);
+
+		CString doneMsg;
+		doneMsg.Format(
+			_T("PDF 压缩完成！\n\n原始大小：%s\n压缩后大小：%s\n减小体积：%s（%.1f%%）\n\n保存位置：%s\n\n是否立即在新标签页中打开压缩后的 PDF 文件？"),
+			origSizeStr.GetString(),
+			newSizeStr.GetString(),
+			savedSizeStr.GetString(),
+			savedPercent,
+			compResult.outputFilePath.GetString());
+		if (MessageBox(doneMsg, _T("压缩完成"), MB_YESNO | MB_ICONINFORMATION) == IDYES)
+		{
+			OpenPDFInNewTab(compResult.outputFilePath);
+		}
+	}
+}
+
 void CXiaoGongPDFDlg::OnCheckThumbnail()
 {
 	m_outlineVisible = !m_outlineVisible;
@@ -3079,6 +3406,7 @@ void CXiaoGongPDFDlg::InitializeToolbar()
 	m_btnRotateLeft.SetWindowText(_T("左旋"));
 	m_btnRotateRight.SetWindowText(_T("右旋"));
 	m_btnEdit.SetWindowText(_T("编辑"));
+	m_btnCompress.SetWindowText(_T("压缩"));
 	m_btnSnapshot.SetWindowText(_T("截图"));
 	m_btnPageLayout.SetWindowText(_T("双页"));
 	m_btnAnnotate.SetWindowText(_T("批注"));
@@ -3100,6 +3428,7 @@ void CXiaoGongPDFDlg::InitializeToolbar()
 	m_btnRotateLeft.SetIconImage(IDR_ROTATE_LEFT_PNG);
 	m_btnRotateRight.SetIconImage(IDR_ROTATE_RIGHT_PNG);
 	m_btnEdit.SetIconGlyph(0xE70F);
+	m_btnCompress.SetIconGlyph(0xE7B8);
 	m_btnSnapshot.SetIconGlyph(0xE7A8);
 	m_btnPageLayout.SetIconGlyph(0xE89A);
 	m_btnAnnotate.SetIconGlyph(0xE929);
@@ -3131,6 +3460,7 @@ void CXiaoGongPDFDlg::InitializeToolbar()
 	m_btnRotateLeft.SetToolTipText(_T("向左旋转"));
 	m_btnRotateRight.SetToolTipText(_T("向右旋转"));
 	m_btnEdit.SetToolTipText(_T("编辑页面"));
+	m_btnCompress.SetToolTipText(_T("压缩 PDF 体积"));
 	m_btnSnapshot.SetToolTipText(_T("区域截图 (Ctrl+Shift+S)"));
 	m_btnPageLayout.SetToolTipText(_T("切换单页连续 / 双页并排视图"));
 	m_btnAnnotate.SetToolTipText(_T("PDF 批注与保存 (Ctrl+S)"));
@@ -3941,6 +4271,8 @@ void CXiaoGongPDFDlg::OnBtnMore()
 		appendOverflowItem(docFlag, IDC_BTN_ROTATE_RIGHT, _T("向右旋转"));
 	if (m_btnEdit.GetSafeHwnd() && !m_btnEdit.IsWindowVisible())
 		appendOverflowItem(docFlag, IDC_BTN_EDIT, _T("编辑页面"));
+	if (m_btnCompress.GetSafeHwnd() && !m_btnCompress.IsWindowVisible())
+		appendOverflowItem(docFlag, IDC_BTN_COMPRESS, _T("压缩 PDF"));
 	if (m_btnFirst.GetSafeHwnd() && !m_btnFirst.IsWindowVisible())
 		appendOverflowItem(docFlag, IDC_BTN_FIRST, _T("首页"));
 	if (m_btnLast.GetSafeHwnd() && !m_btnLast.IsWindowVisible())
@@ -4056,7 +4388,7 @@ void CXiaoGongPDFDlg::ApplyReadingMode(ReadingMode mode)
 		&m_btnFitPage, &m_btnZoomIn, &m_btnOutline, &m_btnFirst, &m_btnLast,
 		&m_btnPrevPage, &m_btnNextPage, &m_btnPrint, &m_btnSnapshot,
 		&m_btnPageLayout, &m_btnAnnotate,
-		&m_btnFullscreen, &m_btnRotateLeft, &m_btnRotateRight, &m_btnEdit,
+		&m_btnFullscreen, &m_btnRotateLeft, &m_btnRotateRight, &m_btnEdit, &m_btnCompress,
 		&m_btnFind, &m_btnPrevMatch, &m_btnNextMatch, &m_btnMore,
 		&m_btnCloseSearchResults };
 	for (CCustomButton* pButton : buttons)

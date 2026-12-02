@@ -229,6 +229,7 @@
     <ClInclude Include="pch.h" />
     <ClInclude Include="FileWatcher.h" />
     <ClInclude Include="PDFAnnotationHelper.h" />
+    <ClInclude Include="PDFCompress.h" />
     <ClInclude Include="PDFDocument.h" />
     <ClInclude Include="PDFEditDialog.h" />
     <ClInclude Include="PDFImageExport.h" />
@@ -261,6 +262,7 @@
     </ClCompile>
     <ClCompile Include="FileWatcher.cpp" />
     <ClCompile Include="PDFAnnotationHelper.cpp" />
+    <ClCompile Include="PDFCompress.cpp" />
     <ClCompile Include="PDFDocument.cpp" />
     <ClCompile Include="PDFEditDialog.cpp" />
     <ClCompile Include="PDFImageExport.cpp" />

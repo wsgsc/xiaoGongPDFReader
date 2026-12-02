@@ -17,6 +17,7 @@
 #include "InlineAnnotController.h"
 #include "ModernTabCtrl.h"
 #include "PDFAnnotationHelper.h"
+#include "PDFCompress.h"
 #include "PDFDocument.h"
 #include "PDFImageExport.h"
 #include "PDFLayoutEngine.h"
@@ -62,6 +63,7 @@ public:
 	afx_msg void OnMenuPageLayout(UINT nID);
 	afx_msg void OnBtnPageLayout();
 	afx_msg void OnBtnAnnotate();
+	afx_msg void OnBtnCompress();
 	afx_msg void OnMenuAnnotHighlight();
 	afx_msg void OnMenuAnnotUnderline();
 	afx_msg void OnMenuAnnotStrikeout();
@@ -145,6 +147,7 @@ private:
 	CCustomButton m_btnRotateLeft;
 	CCustomButton m_btnRotateRight;
 	CCustomButton m_btnEdit;
+	CCustomButton m_btnCompress;
 	CCustomButton m_btnOutline;
 	CEdit m_editCurrent;
 	CStatic m_pageTotal;

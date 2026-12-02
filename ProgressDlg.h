@@ -3,6 +3,7 @@
 
 #pragma once
 #include <afxwin.h>
+#include "resource.h"
 
 class CProgressDlg : public CDialogEx
 {

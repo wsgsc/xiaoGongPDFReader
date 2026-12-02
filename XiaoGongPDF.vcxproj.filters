@@ -72,6 +72,9 @@
     <ClInclude Include="PDFAnnotationHelper.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="PDFCompress.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="PDFImageExport.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -141,6 +144,9 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="PDFAnnotationHelper.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="PDFCompress.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="PDFImageExport.cpp">

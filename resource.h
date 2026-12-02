@@ -109,6 +109,17 @@
 #define IDC_SELPAGES_SUBSET_COMBO        1122
 #define IDC_SELPAGES_REVERSE             1123
 #define IDC_SELPAGES_PREVIEW             1124
+#define IDC_BTN_COMPRESS                 1125
+#define IDC_COMPRESS_DOC_INFO            1126
+#define IDC_COMPRESS_PRESET_STANDARD     1127
+#define IDC_COMPRESS_PRESET_HIGH         1128
+#define IDC_COMPRESS_PRESET_EXTREME      1129
+#define IDC_COMPRESS_PRESET_LOSSLESS     1130
+#define IDC_COMPRESS_MODE_DESC           1131
+#define IDC_COMPRESS_SIZE_STANDARD       1132
+#define IDC_COMPRESS_SIZE_HIGH           1133
+#define IDC_COMPRESS_SIZE_EXTREME        1134
+#define IDC_COMPRESS_SIZE_LOSSLESS       1135
 #define IDD_PDF_EDIT_DIALOG             105
 #define IDD_PROGRESS_DIALOG             106
 #define IDD_PASSWORD_DIALOG             107
@@ -116,6 +127,7 @@
 #define IDD_DOC_PROPERTIES_DIALOG       109
 #define IDD_ANNOT_NOTE_DIALOG           110
 #define IDD_SELECT_PAGES_PDF_DIALOG     111
+#define IDD_COMPRESS_PDF_DIALOG         112
 #define IDC_PASSWORD_FILE               1073
 #define IDC_PASSWORD_PROMPT             1074
 #define IDC_EDIT_PASSWORD               1075
@@ -177,7 +189,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        137
 #define _APS_NEXT_COMMAND_VALUE         32810
-#define _APS_NEXT_CONTROL_VALUE         1125
+#define _APS_NEXT_CONTROL_VALUE         1136
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif
