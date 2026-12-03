@@ -7,6 +7,7 @@
 
 namespace
 {
+	std::atomic<ULONGLONG> s_nextRenderGeneration{ 1 };
 #ifdef _WIN64
 	constexpr size_t MUPDF_STORE_LIMIT = 128u * 1024u * 1024u;
 #else
@@ -417,12 +418,27 @@ PDFOpenResult CPDFDocument::OpenDocument(const char* filename, const char* passw
 	}
 	if (password)
 		m_password.assign(password, password + std::strlen(password) + 1);
+	// 固定当前文件身份；外部通过替换文件保存时，后台不能偷偷改读新版本。
+	const CString renderPath = ToExtendedWin32Path(NormalizeFullFilePath(m_filePath));
+	m_renderFile = ::CreateFile(renderPath, GENERIC_READ,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	UpdateLastWriteTime();
 	return PDFOpenResult::Success;
 }
 
 void CPDFDocument::CloseDocument()
 {
+	m_renderGeneration = s_nextRenderGeneration.fetch_add(1);
+	m_renderSource.reset();
+	if (m_renderFile != INVALID_HANDLE_VALUE)
+	{
+		::CloseHandle(m_renderFile);
+		m_renderFile = INVALID_HANDLE_VALUE;
+	}
+	m_renderSnapshot.reset();
+	m_renderSnapshotRequired = false;
+	m_renderSourceFailed = false;
 	ClearPageCache();
 	ClearThumbnailCache();
 	ClearDisplayLists();
@@ -902,8 +918,16 @@ void CPDFDocument::ClearThumbnailCache()
 	m_thumbnailCacheBytes = 0;
 }
 
-void CPDFDocument::InvalidatePageRenderCache(int pageNumber)
+void CPDFDocument::InvalidatePageRenderCache(int pageNumber, bool contentChanged)
 {
+	m_renderGeneration = s_nextRenderGeneration.fetch_add(1);
+	m_renderSource.reset();
+	m_renderSourceFailed = false;
+	if (contentChanged)
+	{
+		m_renderSnapshotRequired = true;
+		m_renderSnapshot.reset();
+	}
 	auto dlIt = m_displayLists.find(pageNumber);
 	if (dlIt != m_displayLists.end())
 	{
@@ -952,6 +976,98 @@ void CPDFDocument::InvalidatePageRenderCache(int pageNumber)
 			++it;
 		}
 	}
+}
+
+std::shared_ptr<const PDFRenderSource> CPDFDocument::GetRenderSource()
+{
+	if (!IsOpen() || m_renderSourceFailed)
+		return nullptr;
+	if (m_renderSource)
+		return m_renderSource;
+
+	if (m_renderSnapshotRequired && !m_renderSnapshot)
+	{
+		// 有内存批注（包括编辑期间的隐藏状态）时不能重新读取磁盘旧版本。
+		// 正常 PDF 使用 snapshot API，保留内存文档的增量 xref。
+		fz_buffer* pBuffer = nullptr;
+		fz_output* pOutput = nullptr;
+		bool succeeded = false;
+		fz_var(pBuffer);
+		fz_var(pOutput);
+		fz_var(succeeded);
+		fz_try(m_ctx)
+		{
+			pdf_document* pPdf = pdf_document_from_fz_document(m_ctx, m_doc);
+			if (!pPdf)
+				fz_throw(m_ctx, FZ_ERROR_GENERIC, "Cannot snapshot a non-PDF document");
+			pBuffer = fz_new_buffer(m_ctx, 0);
+			pOutput = fz_new_output_with_buffer(m_ctx, pBuffer);
+			if (pdf_can_be_saved_incrementally(m_ctx, pPdf))
+			{
+				pdf_write_snapshot(m_ctx, pPdf, pOutput);
+			}
+			else
+			{
+				// 修复过的 PDF 不支持增量快照；写入内存副本，保留应用的未保存标记。
+				pdf_write_options options = pdf_default_write_options;
+				options.dont_regenerate_id = 1;
+				pdf_write_document(m_ctx, pPdf, pOutput, &options);
+			}
+			fz_close_output(m_ctx, pOutput);
+			succeeded = true;
+		}
+		fz_always(m_ctx)
+		{
+			fz_drop_output(m_ctx, pOutput);
+		}
+		fz_catch(m_ctx)
+		{
+			succeeded = false;
+		}
+		if (succeeded)
+		{
+			unsigned char* pData = nullptr;
+			const size_t size = fz_buffer_storage(m_ctx, pBuffer, &pData);
+			try
+			{
+				if (size > 0 && pData)
+					m_renderSnapshot = std::make_shared<const std::vector<unsigned char>>(pData, pData + size);
+				else
+					succeeded = false;
+			}
+			catch (...)
+			{
+				succeeded = false;
+			}
+		}
+		fz_drop_buffer(m_ctx, pBuffer);
+		if (!succeeded)
+		{
+			m_renderSourceFailed = true;
+			return nullptr;
+		}
+	}
+
+	try
+	{
+		auto pSource = std::make_shared<PDFRenderSource>();
+		pSource->generation = m_renderGeneration;
+		pSource->password = m_password;
+		pSource->snapshot = m_renderSnapshot;
+		if (!pSource->snapshot && (m_renderFile == INVALID_HANDLE_VALUE ||
+			!::DuplicateHandle(::GetCurrentProcess(), m_renderFile, ::GetCurrentProcess(),
+				&pSource->hFile, 0, FALSE, DUPLICATE_SAME_ACCESS)))
+		{
+			m_renderSourceFailed = true;
+			return nullptr;
+		}
+		m_renderSource = pSource;
+	}
+	catch (...)
+	{
+		m_renderSourceFailed = true;
+	}
+	return m_renderSource;
 }
 
 fz_display_list* CPDFDocument::GetDisplayList(int pageNumber)
@@ -1035,6 +1151,10 @@ bool CPDFDocument::HasInactiveEvictableResources() const
 
 void CPDFDocument::TrimInactiveCaches(bool trimThumbnails)
 {
+	// 快照可能包含整个源 PDF，非活动标签不额外保留此副本。
+	m_renderSource.reset();
+	m_renderSnapshot.reset();
+	m_renderSourceFailed = false;
 	ClearPageCache();
 	ClearDisplayLists();
 	if (trimThumbnails)

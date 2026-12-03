@@ -21,6 +21,7 @@
 #include "PDFDocument.h"
 #include "PDFImageExport.h"
 #include "PDFLayoutEngine.h"
+#include "PDFPageRenderer.h"
 #include "PDFPropertiesDialog.h"
 #include "PDFScrollBar.h"
 #include "PDFSearch.h"
@@ -212,6 +213,21 @@ private:
 	int m_scrollBarWidth;
 
 	CCriticalSection m_renderLock;
+	CPDFPageRenderer m_pageRenderer;
+	struct ScopedPageRenderSuspend
+	{
+		CXiaoGongPDFDlg* pDlg;
+		explicit ScopedPageRenderSuspend(CXiaoGongPDFDlg* dlg) : pDlg(dlg)
+		{
+			pDlg->m_pageRenderer.Pause();
+		}
+		~ScopedPageRenderSuspend()
+		{
+			pDlg->m_pageRenderer.Resume();
+			if (!pDlg->m_closePending && pDlg->GetSafeHwnd() && pDlg->HasActiveOpenDocument())
+				pDlg->RenderVisiblePages();
+		}
+	};
 
 	// 全屏与窗口状态保存
 	bool m_isFullscreen;
@@ -235,6 +251,7 @@ private:
 	static const UINT_PTR TIMER_ID_PAGE_PREFETCH = 1003;
 	static const UINT_PTR TIMER_ID_ANNOT_CARET = 1004;
 	static const UINT_PTR TIMER_ID_INACTIVE_CACHE_TRIM = 1005;
+	static const UINT_PTR TIMER_ID_PAGE_RENDER_POLL = 1006;
 	static const UINT RESIZE_DEBOUNCE_MS = 60;
 	static const UINT RESIZE_THROTTLE_MS = 33;
 	static const UINT INACTIVE_CHECK_INTERVAL_MS = 30000;
@@ -504,7 +521,9 @@ protected:
 	// 连续滚动与页面渲染相关函数
 	void CalculatePagePositions(bool recalcScale = true);
 	void RenderVisiblePages();
-	HBITMAP RenderContinuousPageToCache(int pageNumber, HDC hDC);
+	bool BuildPageRenderRequest(int pageNumber, PDFPageRenderRequest& request) const;
+	void SubmitPageRenderRequests(bool includePrefetch);
+	afx_msg LRESULT OnPageRenderReady(WPARAM, LPARAM);
 	void PrefetchNearbyPages();
 	afx_msg void OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar);
 	afx_msg void OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar);

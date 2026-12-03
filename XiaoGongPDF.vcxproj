@@ -234,6 +234,7 @@
     <ClInclude Include="PDFEditDialog.h" />
     <ClInclude Include="PDFImageExport.h" />
     <ClInclude Include="PDFLayoutEngine.h" />
+    <ClInclude Include="PDFPageRenderer.h" />
     <ClInclude Include="PDFPropertiesDialog.h" />
     <ClInclude Include="PDFScrollBar.h" />
     <ClInclude Include="PDFSearch.h" />
@@ -267,6 +268,7 @@
     <ClCompile Include="PDFEditDialog.cpp" />
     <ClCompile Include="PDFImageExport.cpp" />
     <ClCompile Include="PDFLayoutEngine.cpp" />
+    <ClCompile Include="PDFPageRenderer.cpp" />
     <ClCompile Include="PDFPropertiesDialog.cpp" />
     <ClCompile Include="PDFScrollBar.cpp" />
     <ClCompile Include="PDFSearch.cpp" />

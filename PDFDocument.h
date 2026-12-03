@@ -6,6 +6,7 @@
 #include <atomic>
 #include <list>
 #include <map>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -108,6 +109,25 @@ struct PageBounds {
 		, width(0.0f)
 		, height(0.0f)
 	{
+	}
+};
+
+// 后台只读取独立的源描述，不持有 CPDFDocument 或 UI 的裸指针。
+struct PDFRenderSource
+{
+	PDFRenderSource() = default;
+	PDFRenderSource(const PDFRenderSource&) = delete;
+	PDFRenderSource& operator=(const PDFRenderSource&) = delete;
+	ULONGLONG generation = 0;
+	HANDLE hFile = INVALID_HANDLE_VALUE;
+	std::vector<char> password;
+	std::shared_ptr<const std::vector<unsigned char>> snapshot;
+	~PDFRenderSource()
+	{
+		if (hFile != INVALID_HANDLE_VALUE)
+			::CloseHandle(hFile);
+		if (!password.empty())
+			SecureZeroMemory(password.data(), password.size());
 	}
 };
 
@@ -231,7 +251,9 @@ public:
 	void PutCachedThumbnail(const PageCacheKey& key, HBITMAP hBitmap, size_t byteSize = 0);
 	void ClearThumbnailCache();
 
-	void InvalidatePageRenderCache(int pageNumber);
+	void InvalidatePageRenderCache(int pageNumber, bool contentChanged = true);
+	ULONGLONG GetRenderGeneration() const { return m_renderGeneration; }
+	std::shared_ptr<const PDFRenderSource> GetRenderSource();
 	fz_display_list* GetDisplayList(int pageNumber);
 	void ClearDisplayLists();
 
@@ -261,6 +283,12 @@ private:
 
 	fz_context* m_ctx;
 	fz_document* m_doc;
+	HANDLE m_renderFile = INVALID_HANDLE_VALUE;
+	ULONGLONG m_renderGeneration = 0;
+	bool m_renderSnapshotRequired = false;
+	bool m_renderSourceFailed = false;
+	std::shared_ptr<const std::vector<unsigned char>> m_renderSnapshot;
+	std::shared_ptr<const PDFRenderSource> m_renderSource;
 
 	CString m_filePath;
 	std::vector<char> m_password;

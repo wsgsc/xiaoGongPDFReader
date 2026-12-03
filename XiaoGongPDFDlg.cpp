@@ -222,6 +222,7 @@ CXiaoGongPDFDlg::~CXiaoGongPDFDlg()
 
 	CleanupPendingLoad();
 	CleanupSearches();
+	m_pageRenderer.Stop();
 
 	// 释放可能残留的文本选择页面（必须在所属 CPDFDocument 的 fz_context 销毁之前）
 	if (m_selectionTextPage && m_selectionTextCtx)
@@ -695,6 +696,7 @@ BEGIN_MESSAGE_MAP(CXiaoGongPDFDlg, CDialogEx)
 	ON_MESSAGE(WM_SEARCH_COMPLETE, &CXiaoGongPDFDlg::OnSearchComplete)
 	ON_MESSAGE(WM_SEARCH_PROGRESS, &CXiaoGongPDFDlg::OnSearchProgress)
 	ON_MESSAGE(WM_FILE_CHANGED, &CXiaoGongPDFDlg::OnFileChanged)
+	ON_MESSAGE(WM_PAGE_RENDER_READY, &CXiaoGongPDFDlg::OnPageRenderReady)
 	ON_MESSAGE(WM_APPCOMMAND, &CXiaoGongPDFDlg::OnAppCommandMsg)
 	ON_WM_TIMER()
 	ON_WM_MOUSEWHEEL()
@@ -1328,6 +1330,8 @@ BOOL CXiaoGongPDFDlg::OnInitDialog()
 
 	DragAcceptFiles(TRUE);
 	SetTimer(TIMER_ID_INACTIVE_CACHE_TRIM, INACTIVE_CHECK_INTERVAL_MS, nullptr);
+	// 消息队列饱和导致 PostMessage 失败时，仍能接收结果并完成异步退出。
+	SetTimer(TIMER_ID_PAGE_RENDER_POLL, 100, nullptr);
 
 	PostMessage(WM_USER + 101, 0, 0);
 
@@ -1823,6 +1827,11 @@ LRESULT CXiaoGongPDFDlg::OnOpenInitialFile(WPARAM, LPARAM)
 
 void CXiaoGongPDFDlg::OnTimer(UINT_PTR nIDEvent)
 {
+	if (nIDEvent == TIMER_ID_PAGE_RENDER_POLL)
+	{
+		OnPageRenderReady(0, 0);
+		return;
+	}
 	if (nIDEvent == TIMER_ID_RESIZE_DEBOUNCE)
 	{
 		KillTimer(TIMER_ID_RESIZE_DEBOUNCE);
@@ -2741,6 +2750,7 @@ void CXiaoGongPDFDlg::OnMenuSaveSelectedPdf()
 
 void CXiaoGongPDFDlg::OpenEditDialog(bool autoOpenSelectSave)
 {
+	ScopedPageRenderSuspend suspendRender(this);
 	CPDFDocument* pDoc = GetActiveDocument();
 	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
@@ -2943,6 +2953,7 @@ void CXiaoGongPDFDlg::OpenEditDialog(bool autoOpenSelectSave)
 
 void CXiaoGongPDFDlg::OnBtnCompress()
 {
+	ScopedPageRenderSuspend suspendRender(this);
 	CPDFDocument* pDoc = GetActiveDocument();
 	if (!pDoc || !pDoc->IsOpen() || pDoc->GetTotalPages() <= 0)
 	{
@@ -3297,7 +3308,7 @@ void CXiaoGongPDFDlg::RotatePage(int degrees)
 	pDoc->SetPageRotation(curPage, newRotation);
 	{
 		CSingleLock lock(&m_renderLock, TRUE);
-		pDoc->InvalidatePageRenderCache(curPage);
+		pDoc->InvalidatePageRenderCache(curPage, false);
 	}
 	m_panOffset = CPoint(0, 0);
 
@@ -5027,6 +5038,7 @@ void CXiaoGongPDFDlg::SwitchToDocument(int index)
 {
 	if (index < 0 || index >= static_cast<int>(m_documents.size()))
 		return;
+	m_pageRenderer.Cancel();
 	if (index != m_activeDocIndex)
 		StopSearch();
 
@@ -5136,6 +5148,8 @@ bool CXiaoGongPDFDlg::CloseDocument(int index, bool promptUnsaved)
 	}
 
 	const bool isActiveDocument = (index == m_activeDocIndex);
+	if (isActiveDocument)
+		m_pageRenderer.Cancel();
 	const bool closingLastDocument = isActiveDocument && m_documents.size() == 1;
 
 	if (doc && !doc->GetFilePath().IsEmpty())
@@ -5612,7 +5626,9 @@ void CXiaoGongPDFDlg::OnCancel()
 		}
 	}
 
-	if (!m_pendingLoads.empty() || m_pSearchParams || !m_retiredSearches.empty())
+	m_pageRenderer.BeginShutdown();
+	if (!m_pendingLoads.empty() || m_pSearchParams || !m_retiredSearches.empty() ||
+		!m_pageRenderer.IsStopped())
 	{
 		m_closePending = true;
 		for (PDFLoadParams* pParams : m_pendingLoads)
@@ -5626,7 +5642,7 @@ void CXiaoGongPDFDlg::OnCancel()
 void CXiaoGongPDFDlg::FinishPendingClose()
 {
 	if (m_closePending && m_pendingLoads.empty() &&
-		!m_pSearchParams && m_retiredSearches.empty())
+		!m_pSearchParams && m_retiredSearches.empty() && m_pageRenderer.IsStopped())
 	{
 		CDialogEx::OnCancel();
 	}
@@ -5639,6 +5655,7 @@ void CXiaoGongPDFDlg::OnClose()
 
 void CXiaoGongPDFDlg::OnDestroy()
 {
+	m_pageRenderer.Stop();
 	if (GetSafeHwnd())
 		::RemoveProp(GetSafeHwnd(), XIAOGONG_MAINWND_PROP);
 	m_fileWatcher.Stop();
@@ -5647,6 +5664,7 @@ void CXiaoGongPDFDlg::OnDestroy()
 	KillTimer(TIMER_ID_PAGE_PREFETCH);
 	KillTimer(TIMER_ID_ANNOT_CARET);
 	KillTimer(TIMER_ID_INACTIVE_CACHE_TRIM);
+	KillTimer(TIMER_ID_PAGE_RENDER_POLL);
 	SaveWindowPlacementState();
 	if (m_sessionRestoreStarted)
 		SaveOpenTabs();
@@ -6810,234 +6828,126 @@ void CXiaoGongPDFDlg::CalculatePagePositions(bool recalcScale)
 	m_layoutEngine.CalculatePagePositions(pDoc, viewRect.Size(), m_dpi, recalcScale, &m_renderLock);
 }
 
-HBITMAP CXiaoGongPDFDlg::RenderContinuousPageToCache(int pageNumber, HDC hDC)
+bool CXiaoGongPDFDlg::BuildPageRenderRequest(int pageNumber, PDFPageRenderRequest& request) const
+{
+	const CPDFDocument* pDoc = GetActiveDocument();
+	if (!pDoc || !pDoc->IsOpen())
+		return false;
+	float width = 0.0f, height = 0.0f;
+	if (!pDoc->GetPageBounds(pageNumber, width, height) ||
+		!pDoc->GetPageBaseBounds(pageNumber, request.bounds))
+		return false;
+	int renderWidth = 0, renderHeight = 0;
+	if (!CalculatePageCacheRenderSize(width, height, pDoc->GetUniformScale(),
+		renderWidth, renderHeight, request.scale))
+		return false;
+	request.key = PageCacheKey{ pageNumber, renderWidth, renderHeight,
+		pDoc->GetPageRotation(pageNumber), static_cast<unsigned char>(CurrentPageRenderTheme()) };
+	return true;
+}
+
+void CXiaoGongPDFDlg::SubmitPageRenderRequests(bool includePrefetch)
 {
 	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc || !pDoc->IsOpen() || pageNumber < 0 || pageNumber >= pDoc->GetTotalPages())
-		return nullptr;
-
-	CSingleLock lock(&m_renderLock, TRUE);
-	fz_context* ctx = pDoc->GetContext();
-	fz_document* doc = pDoc->GetDocument();
-	if (!ctx || !doc)
-		return nullptr;
-
-	const int rotation = pDoc->GetPageRotation(pageNumber);
-	float pageWidth = 0.0f;
-	float pageHeight = 0.0f;
-	fz_rect bounds = { 0 };
-	const bool gotBounds = pDoc->GetPageBounds(pageNumber, pageWidth, pageHeight);
-	bool gotBaseBounds = pDoc->GetPageBaseBounds(pageNumber, bounds);
-	if (!gotBounds || !gotBaseBounds)
+	if (m_closePending || m_pageRenderer.IsPaused() || !pDoc || !pDoc->IsOpen() ||
+		!m_pdfView.GetSafeHwnd())
+		return;
+	CRect viewRect;
+	m_pdfView.GetClientRect(&viewRect);
+	const auto& rowTops = m_layoutEngine.GetPageRowTops();
+	const auto& positions = m_layoutEngine.GetPageYPositions();
+	const auto& heights = m_layoutEngine.GetPageHeights();
+	const int totalPages = pDoc->GetTotalPages();
+	if (viewRect.Height() <= 0 || static_cast<int>(rowTops.size()) != totalPages ||
+		static_cast<int>(positions.size()) != totalPages || static_cast<int>(heights.size()) != totalPages)
+		return;
+	const int visibleTop = pDoc->GetScrollPosition();
+	const int visibleBottom = visibleTop + viewRect.Height();
+	const int top = includePrefetch ? max(0, visibleTop - 2 * viewRect.Height()) : visibleTop;
+	const int bottom = includePrefetch ? visibleBottom + 2 * viewRect.Height() : visibleBottom;
+	auto first = std::lower_bound(rowTops.begin(), rowTops.end(), top);
+	int firstPage = max(0, static_cast<int>(first - rowTops.begin()) - 1);
+	while (firstPage > 0 && rowTops[firstPage - 1] == rowTops[firstPage])
+		--firstPage;
+	std::vector<PDFPageRenderRequest> visibleRequests;
+	std::vector<PDFPageRenderRequest> prefetchRequests;
+	for (int page = firstPage; page < totalPages && rowTops[page] <= bottom; ++page)
 	{
-		fz_page* pPage = nullptr;
-		bool loadFailed = false;
-		fz_var(pPage);
-		fz_var(bounds);
-		fz_var(gotBaseBounds);
-		fz_var(loadFailed);
-		fz_try(ctx)
-		{
-			pPage = fz_load_page(ctx, doc, pageNumber);
-			if (!pPage)
-				fz_throw(ctx, FZ_ERROR_GENERIC, "Failed to load page");
-			bounds = fz_bound_page(ctx, pPage);
-			gotBaseBounds = true;
-		}
-		fz_always(ctx)
-		{
-			if (pPage)
-				fz_drop_page(ctx, pPage);
-		}
-		fz_catch(ctx)
-		{
-			loadFailed = true;
-		}
-		if (loadFailed)
-			return nullptr;
-
-		if (!gotBounds)
-		{
-			pageWidth = bounds.x1 - bounds.x0;
-			pageHeight = bounds.y1 - bounds.y0;
-			if (rotation == 90 || rotation == 270)
-				std::swap(pageWidth, pageHeight);
-		}
+		if (positions[page] + heights[page] < top)
+			continue;
+		PDFPageRenderRequest request;
+		if (!BuildPageRenderRequest(page, request) || pDoc->HasCachedPageBitmap(request.key))
+			continue;
+		if (positions[page] <= visibleBottom && positions[page] + heights[page] >= visibleTop)
+			visibleRequests.push_back(request);
+		else if (includePrefetch)
+			prefetchRequests.push_back(request);
 	}
-
-	const float uniformScale = pDoc->GetUniformScale();
-	if (uniformScale <= 0.0f)
-		return nullptr;
-
-	int width = 0, height = 0;
-	float renderScale = 0.0f;
-	if (!CalculatePageCacheRenderSize(pageWidth, pageHeight, uniformScale, width, height, renderScale))
-		return nullptr;
-	const PageRenderTheme theme = CurrentPageRenderTheme();
-	const ::PageCacheKey key{
-		pageNumber,
-		width,
-		height,
-		rotation,
-		static_cast<unsigned char>(theme)
+	auto nearestFirst = [&](const PDFPageRenderRequest& left, const PDFPageRenderRequest& right)
+	{
+		const long long center = static_cast<long long>(visibleTop) + viewRect.Height() / 2;
+		auto distance = [&](int page)
+		{
+			return std::abs(static_cast<long long>(positions[page]) + heights[page] / 2 - center);
+		};
+		return distance(left.key.pageNumber) < distance(right.key.pageNumber);
 	};
-
-	if (HBITMAP hCached = pDoc->FindCachedPageBitmap(key))
-		return hCached;
-
-	BITMAPINFO bmi = { 0 };
-	bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-	bmi.bmiHeader.biWidth = width;
-	bmi.bmiHeader.biHeight = -height;
-	bmi.bmiHeader.biPlanes = 1;
-	bmi.bmiHeader.biBitCount = 32;
-	bmi.bmiHeader.biCompression = BI_RGB;
-
-	BYTE* pBits = nullptr;
-	HBITMAP hBitmap = ::CreateDIBSection(hDC, &bmi, DIB_RGB_COLORS,
-		reinterpret_cast<void**>(&pBits), nullptr, 0);
-	if (!hBitmap || !pBits)
+	std::stable_sort(visibleRequests.begin(), visibleRequests.end(), nearestFirst);
+	std::stable_sort(prefetchRequests.begin(), prefetchRequests.end(), nearestFirst);
+	// 当前可见页优先，最多追加两个预取页，避免后台工作挤占可见页。
+	if (prefetchRequests.size() > 2)
+		prefetchRequests.resize(2);
+	visibleRequests.insert(visibleRequests.end(), prefetchRequests.begin(), prefetchRequests.end());
+	if (visibleRequests.empty())
 	{
-		if (hBitmap)
-			::DeleteObject(hBitmap);
-		return nullptr;
+		m_pageRenderer.Cancel();
+		return;
 	}
-
-	fz_pixmap* pPixmap = nullptr;
-	fz_device* pDev = nullptr;
-	bool rendered = false;
-	fz_var(pPixmap);
-	fz_var(pDev);
-	fz_var(rendered);
-	fz_try(ctx)
+	std::shared_ptr<const PDFRenderSource> pSource;
 	{
-		fz_display_list* pList = pDoc->GetDisplayList(pageNumber);
-		if (!pList)
-			fz_throw(ctx, FZ_ERROR_GENERIC, "Failed to create display list");
-		pPixmap = fz_new_pixmap_with_data(ctx, fz_device_bgr(ctx),
-			width, height, nullptr, 1, width * 4, pBits);
-		fz_clear_pixmap_with_value(ctx, pPixmap, 0xff);
-		const fz_matrix ctm = BuildPageRenderMatrix(bounds, renderScale, rotation);
-		pDev = fz_new_draw_device(ctx, ctm, pPixmap);
-		fz_run_display_list(ctx, pList, pDev, fz_identity, fz_infinite_rect, nullptr);
-		fz_close_device(ctx, pDev);
-		rendered = true;
+		CSingleLock lock(&m_renderLock, TRUE);
+		pSource = pDoc->GetRenderSource();
 	}
-	fz_always(ctx)
+	if (!pSource || !m_pageRenderer.SetRequests(GetSafeHwnd(), std::move(pSource), visibleRequests))
+		SetStatusBarMessage(_T("页面后台渲染暂不可用"));
+}
+
+LRESULT CXiaoGongPDFDlg::OnPageRenderReady(WPARAM, LPARAM)
+{
+	auto results = m_pageRenderer.TakeResults();
+	if (!m_closePending && m_pageRenderer.IsStopped() && m_pageRenderer.IsPaused())
+		SetStatusBarMessage(_T("页面后台渲染线程已停止，请重新启动阅读器"));
+	CPDFDocument* pDoc = GetActiveDocument();
+	bool changed = false;
+	for (auto& result : results)
 	{
-		if (pDev)
+		if (m_closePending || !pDoc || !pDoc->IsOpen() ||
+			result->generation != pDoc->GetRenderGeneration())
+			continue;
+		PDFPageRenderRequest expected;
+		if (!BuildPageRenderRequest(result->key.pageNumber, expected) || !(expected.key == result->key))
+			continue;
+		if (!result->hBitmap)
 		{
-			fz_drop_device(ctx, pDev);
-			pDev = nullptr;
+			SetStatusBarMessage(_T("页面渲染失败，请检查文档或降低缩放后重试"));
+			continue;
 		}
-		if (pPixmap)
+		CSingleLock lock(&m_renderLock, TRUE);
+		if (pDoc->PutCachedPageBitmap(result->key, result->hBitmap))
 		{
-			fz_drop_pixmap(ctx, pPixmap);
-			pPixmap = nullptr;
+			result->hBitmap = nullptr; // 仅 UI 线程将位图所有权交给文档缓存。
+			changed = true;
 		}
 	}
-	fz_catch(ctx)
-	{
-		rendered = false;
-	}
-
-	if (!rendered)
-	{
-		::DeleteObject(hBitmap);
-		return nullptr;
-	}
-
-	ApplyThemeFilterToBitmapBits(theme, pBits, width, height, width * 4);
-	const size_t bmpBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
-	if (!pDoc->PutCachedPageBitmap(key, hBitmap, bmpBytes))
-	{
-		::DeleteObject(hBitmap);
-		return nullptr;
-	}
-	return hBitmap;
+	if (changed && !m_closePending)
+		RenderVisiblePages();
+	FinishPendingClose();
+	return 0;
 }
 
 void CXiaoGongPDFDlg::PrefetchNearbyPages()
 {
-	CPDFDocument* pDoc = GetActiveDocument();
-	if (!pDoc || !pDoc->IsOpen() || !m_pdfView.GetSafeHwnd())
-		return;
-
-	const int totalPages = pDoc->GetTotalPages();
-	const auto& pageYPositions = m_layoutEngine.GetPageYPositions();
-	const auto& pageHeights = m_layoutEngine.GetPageHeights();
-	if (totalPages <= 0 ||
-		static_cast<int>(pageYPositions.size()) != totalPages ||
-		static_cast<int>(pageHeights.size()) != totalPages)
-	{
-		return;
-	}
-
-	CRect viewRect;
-	m_pdfView.GetClientRect(&viewRect);
-	const int screenHeight = viewRect.Height();
-	if (screenHeight <= 0)
-		return;
-
-	const int scrollPos = pDoc->GetScrollPosition();
-	const float uniformScale = pDoc->GetUniformScale();
-	if (uniformScale <= 0.0f)
-		return;
-
-	const int top = max(0, scrollPos - 2 * screenHeight);
-	const int bottom = scrollPos + 3 * screenHeight;
-	const int center = scrollPos + screenHeight / 2;
-	const unsigned char themeByte = static_cast<unsigned char>(CurrentPageRenderTheme());
-
-	int bestPage = -1;
-	int bestDistance = INT_MAX;
-	{
-		CSingleLock lock(&m_renderLock, TRUE);
-		for (int i = 0; i < totalPages; ++i)
-		{
-			const int pageTop = pageYPositions[i];
-			const int pageBottom = pageTop + pageHeights[i];
-			if (pageBottom < top || pageTop > bottom ||
-				(pageBottom >= scrollPos && pageTop <= scrollPos + screenHeight))
-			{
-				continue;
-			}
-			float width = 0.0f, height = 0.0f;
-			if (!pDoc->GetPageBounds(i, width, height))
-				continue;
-			int renderWidth = 0, renderHeight = 0;
-			float renderScale = 0.0f;
-			if (!CalculatePageCacheRenderSize(width, height, uniformScale,
-				renderWidth, renderHeight, renderScale))
-				continue;
-			const ::PageCacheKey key{
-				i,
-				renderWidth,
-				renderHeight,
-				pDoc->GetPageRotation(i),
-				themeByte
-			};
-			if (pDoc->HasCachedPageBitmap(key))
-				continue;
-			const int distance = abs((pageTop + pageBottom) / 2 - center);
-			if (distance < bestDistance)
-			{
-				bestPage = i;
-				bestDistance = distance;
-			}
-		}
-	}
-
-	if (bestPage < 0)
-		return;
-
-	CDC* pDC = m_pdfView.GetDC();
-	if (!pDC)
-		return;
-	const bool rendered = RenderContinuousPageToCache(bestPage, pDC->GetSafeHdc()) != nullptr;
-	m_pdfView.ReleaseDC(pDC);
-	if (rendered)
-		SetTimer(TIMER_ID_PAGE_PREFETCH, 30, nullptr);
+	SubmitPageRenderRequests(true);
 }
 
 void CXiaoGongPDFDlg::RenderVisiblePages()
@@ -7132,9 +7042,22 @@ void CXiaoGongPDFDlg::RenderVisiblePages()
 		if (pageY + pageHeight < visibleTop || pageY > visibleBottom)
 			continue;
 
-		HBITMAP hBitmap = RenderContinuousPageToCache(i, memDC.GetSafeHdc());
-		if (!hBitmap)
+		PDFPageRenderRequest request;
+		if (!BuildPageRenderRequest(i, request))
 			continue;
+		HBITMAP hBitmap = pActiveDoc->FindCachedPageBitmap(request.key);
+		if (!hBitmap)
+		{
+			int x = 0, y = 0, width = 0, height = 0;
+			if (GetPageViewPlacement(i, viewWidth, x, y, &width, &height))
+			{
+				CRect pageRect(x, y, x + width, y + height);
+				pageRect.IntersectRect(pageRect, viewRect);
+				memDC.FillSolidRect(pageRect, IsDarkReadingMode(m_readingMode) ?
+					RGB(39, 43, 47) : RGB(255, 255, 255));
+			}
+			continue;
+		}
 
 		BITMAP bmpInfo = { 0 };
 		if (!::GetObject(hBitmap, sizeof(bmpInfo), &bmpInfo) ||
@@ -7237,6 +7160,7 @@ void CXiaoGongPDFDlg::RenderVisiblePages()
 	m_pdfView.ReleaseDC(pDC);
 	lock.Unlock();
 
+	SubmitPageRenderRequests(false);
 	KillTimer(TIMER_ID_PAGE_PREFETCH);
 	SetTimer(TIMER_ID_PAGE_PREFETCH, 180, nullptr);
 
@@ -8979,6 +8903,7 @@ LRESULT CXiaoGongPDFDlg::OnFileChanged(WPARAM, LPARAM lParam)
 
 void CXiaoGongPDFDlg::ReloadDocument(CPDFDocument* pDoc)
 {
+	ScopedPageRenderSuspend suspendRender(this);
 	if (!pDoc || pDoc->GetFilePath().IsEmpty())
 		return;
 
@@ -9525,6 +9450,7 @@ void CXiaoGongPDFDlg::OnMenuSavePdfAs()
 
 bool CXiaoGongPDFDlg::SaveDocumentEdits(CPDFDocument* pTargetDoc, bool saveAs)
 {
+	ScopedPageRenderSuspend suspendRender(this);
 	if (!pTargetDoc || !pTargetDoc->IsOpen())
 		return false;
 
@@ -10061,7 +9987,7 @@ void CXiaoGongPDFDlg::RotateSpecificPage(int pageIndex, int degrees)
 	{
 		CSingleLock lock(&m_renderLock, TRUE);
 		pDoc->SetPageRotation(pageIndex, newRotation);
-		pDoc->InvalidatePageRenderCache(pageIndex);
+		pDoc->InvalidatePageRenderCache(pageIndex, false);
 	}
 
 	CalculatePagePositions();

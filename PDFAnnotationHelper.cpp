@@ -25,7 +25,6 @@
 #ifdef _DEBUG
 #define new DEBUG_NEW
 #endif
-
 namespace
 {
 	constexpr float MIN_ANNOT_FONT_PT = 8.0f;
