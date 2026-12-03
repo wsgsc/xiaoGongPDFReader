@@ -6869,8 +6869,10 @@ HBITMAP CXiaoGongPDFDlg::RenderContinuousPageToCache(int pageNumber, HDC hDC)
 	if (uniformScale <= 0.0f)
 		return nullptr;
 
-	const int width = ClampRenderDimension(pageWidth * uniformScale);
-	const int height = ClampRenderDimension(pageHeight * uniformScale);
+	int width = 0, height = 0;
+	float renderScale = 0.0f;
+	if (!CalculatePageCacheRenderSize(pageWidth, pageHeight, uniformScale, width, height, renderScale))
+		return nullptr;
 	const PageRenderTheme theme = CurrentPageRenderTheme();
 	const ::PageCacheKey key{
 		pageNumber,
@@ -6915,7 +6917,7 @@ HBITMAP CXiaoGongPDFDlg::RenderContinuousPageToCache(int pageNumber, HDC hDC)
 		pPixmap = fz_new_pixmap_with_data(ctx, fz_device_bgr(ctx),
 			width, height, nullptr, 1, width * 4, pBits);
 		fz_clear_pixmap_with_value(ctx, pPixmap, 0xff);
-		const fz_matrix ctm = BuildPageRenderMatrix(bounds, uniformScale, rotation);
+		const fz_matrix ctm = BuildPageRenderMatrix(bounds, renderScale, rotation);
 		pDev = fz_new_draw_device(ctx, ctm, pPixmap);
 		fz_run_display_list(ctx, pList, pDev, fz_identity, fz_infinite_rect, nullptr);
 		fz_close_device(ctx, pDev);
@@ -6947,7 +6949,11 @@ HBITMAP CXiaoGongPDFDlg::RenderContinuousPageToCache(int pageNumber, HDC hDC)
 
 	ApplyThemeFilterToBitmapBits(theme, pBits, width, height, width * 4);
 	const size_t bmpBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
-	pDoc->PutCachedPageBitmap(key, hBitmap, bmpBytes);
+	if (!pDoc->PutCachedPageBitmap(key, hBitmap, bmpBytes))
+	{
+		::DeleteObject(hBitmap);
+		return nullptr;
+	}
 	return hBitmap;
 }
 
@@ -6999,10 +7005,15 @@ void CXiaoGongPDFDlg::PrefetchNearbyPages()
 			float width = 0.0f, height = 0.0f;
 			if (!pDoc->GetPageBounds(i, width, height))
 				continue;
+			int renderWidth = 0, renderHeight = 0;
+			float renderScale = 0.0f;
+			if (!CalculatePageCacheRenderSize(width, height, uniformScale,
+				renderWidth, renderHeight, renderScale))
+				continue;
 			const ::PageCacheKey key{
 				i,
-				ClampRenderDimension(width * uniformScale),
-				ClampRenderDimension(height * uniformScale),
+				renderWidth,
+				renderHeight,
 				pDoc->GetPageRotation(i),
 				themeByte
 			};
@@ -7063,7 +7074,6 @@ void CXiaoGongPDFDlg::RenderVisiblePages()
 	pActiveDoc->TouchActive();
 
 	const int scrollPos = pActiveDoc->GetScrollPosition();
-	const int scrollPosH = pActiveDoc->GetHorizontalScrollPosition();
 	const float uniformScale = pActiveDoc->GetUniformScale();
 	const int visibleTop = scrollPos;
 	const int visibleBottom = scrollPos + viewHeight;
@@ -7148,15 +7158,27 @@ void CXiaoGongPDFDlg::RenderVisiblePages()
 
 		int destX = 0;
 		int destY = 0;
-		if (!GetPageViewPlacement(i, viewWidth, destX, destY))
+		int displayWidth = 0, displayHeight = 0;
+		if (!GetPageViewPlacement(i, viewWidth, destX, destY, &displayWidth, &displayHeight))
 		{
-			destY = pageY - visibleTop + m_panOffset.y;
-			destX = (width < viewWidth ? (viewWidth - width) / 2 :
-				-min(scrollPosH, width - viewWidth)) + m_panOffset.x;
+			pageDC.SelectObject(oldPageBmp);
+			continue;
 		}
 
-		// 夜间/深色柔和滤镜已在缓存生成时按像素保色处理，此处始终直接 SRCCOPY 合成，避免 NOTSRCCOPY 负片失真
-		memDC.BitBlt(destX, destY, width, height, &pageDC, 0, 0, SRCCOPY);
+		// 缓存分辨率受限时仍按原排版尺寸显示，保持滚动、命中测试和批注坐标一致。
+		if (width == displayWidth && height == displayHeight)
+		{
+			memDC.BitBlt(destX, destY, width, height, &pageDC, 0, 0, SRCCOPY);
+		}
+		else
+		{
+			const int oldMode = memDC.SetStretchBltMode(HALFTONE);
+			CPoint oldOrigin = memDC.SetBrushOrg(0, 0);
+			memDC.StretchBlt(destX, destY, displayWidth, displayHeight,
+				&pageDC, 0, 0, width, height, SRCCOPY);
+			memDC.SetBrushOrg(oldOrigin);
+			memDC.SetStretchBltMode(oldMode);
+		}
 
 		if (pageHasHighlights && pMatchIndices && gotBaseBounds)
 		{

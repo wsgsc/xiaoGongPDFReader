@@ -137,6 +137,8 @@ public:
 	static constexpr int THUMBNAIL_CACHE_LIMIT = 60;
 	static constexpr int DISPLAY_LIST_LIMIT = 12;
 #endif
+	// 单页最多占缓存预算的四分之一，避免高倍率整页位图挤占全部缓存。
+	static constexpr size_t MAX_PAGE_BITMAP_BYTES = DEFAULT_PAGE_CACHE_BUDGET / 4;
 
 	CPDFDocument();
 	~CPDFDocument();
@@ -219,7 +221,8 @@ public:
 	// O(1) 页面位图与缩略图 LRU 缓存
 	HBITMAP FindCachedPageBitmap(const PageCacheKey& key);
 	bool HasCachedPageBitmap(const PageCacheKey& key) const;
-	void PutCachedPageBitmap(const PageCacheKey& key, HBITMAP hBitmap, size_t byteSize = 0,
+	// 成功时接管位图；失败时调用方仍负责释放。
+	bool PutCachedPageBitmap(const PageCacheKey& key, HBITMAP hBitmap, size_t byteSize = 0,
 		size_t maxBytes = DEFAULT_PAGE_CACHE_BUDGET, size_t maxEntries = CACHE_LIMIT);
 	size_t GetPageCacheBytes() const { return m_pageCacheBytes; }
 	void ClearPageCache();

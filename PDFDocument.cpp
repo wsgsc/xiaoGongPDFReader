@@ -774,39 +774,31 @@ bool CPDFDocument::HasCachedPageBitmap(const PageCacheKey& key) const
 	return it != m_pageCache.end() && it->second.hBitmap != nullptr;
 }
 
-void CPDFDocument::PutCachedPageBitmap(const PageCacheKey& key, HBITMAP hBitmap,
+bool CPDFDocument::PutCachedPageBitmap(const PageCacheKey& key, HBITMAP hBitmap,
 	size_t byteSize, size_t maxBytes, size_t maxEntries)
 {
 	if (!hBitmap)
-		return;
+		return false;
 
-	if (byteSize == 0)
-		byteSize = QueryBitmapBytes(hBitmap);
+	// 实际 GDI 大小作为下限，不能因调用方低估而突破预算。
+	const size_t actualBytes = QueryBitmapBytes(hBitmap);
+	byteSize = max(byteSize, actualBytes);
+	if (actualBytes == 0 || byteSize > MAX_PAGE_BITMAP_BYTES || byteSize > maxBytes || maxEntries == 0)
+		return false;
 
 	auto existing = m_pageCache.find(key);
 	if (existing != m_pageCache.end())
 	{
+		m_pageCacheBytes -= existing->second.byteSize;
 		if (existing->second.hBitmap && existing->second.hBitmap != hBitmap)
-		{
-			m_pageCacheBytes = (m_pageCacheBytes >= existing->second.byteSize) ?
-				(m_pageCacheBytes - existing->second.byteSize) : 0;
 			DeleteObject(existing->second.hBitmap);
-			existing->second.hBitmap = hBitmap;
-			existing->second.byteSize = byteSize;
-			m_pageCacheBytes += byteSize;
-		}
-		m_cacheOrder.splice(m_cacheOrder.end(), m_cacheOrder, existing->second.orderIt);
-	}
-	else
-	{
-		m_cacheOrder.push_back(key);
-		auto orderIt = std::prev(m_cacheOrder.end());
-		m_pageCache[key] = PageCacheItem{ hBitmap, byteSize, orderIt };
-		m_pageCacheBytes += byteSize;
+		m_cacheOrder.erase(existing->second.orderIt);
+		m_pageCache.erase(existing);
 	}
 
-	while (m_cacheOrder.size() > 1 &&
-		(m_pageCache.size() > maxEntries || m_pageCacheBytes > maxBytes))
+	// 插入前腾出空间；减法比较避免加法溢出，最后一张也不能超预算。
+	while (!m_cacheOrder.empty() &&
+		(m_pageCache.size() >= maxEntries || m_pageCacheBytes > maxBytes - byteSize))
 	{
 		const PageCacheKey oldest = m_cacheOrder.front();
 		m_cacheOrder.pop_front();
@@ -820,6 +812,11 @@ void CPDFDocument::PutCachedPageBitmap(const PageCacheKey& key, HBITMAP hBitmap,
 			m_pageCache.erase(oldIt);
 		}
 	}
+	m_cacheOrder.push_back(key);
+	auto orderIt = std::prev(m_cacheOrder.end());
+	m_pageCache[key] = PageCacheItem{ hBitmap, byteSize, orderIt };
+	m_pageCacheBytes += byteSize;
+	return true;
 }
 
 void CPDFDocument::ClearPageCache()

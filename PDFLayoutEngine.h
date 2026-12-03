@@ -17,6 +17,8 @@ struct QuadPointF
 };
 
 int ClampRenderDimension(float value);
+bool CalculatePageCacheRenderSize(float pageWidth, float pageHeight, float viewScale,
+	int& outWidth, int& outHeight, float& outRenderScale);
 fz_matrix BuildPageRenderMatrix(const fz_rect& bounds, float scale, int rotation);
 QuadPointF TransformPdfPointToBitmap(float x, float y, const fz_rect& bounds,
 	int rotation, float scale);

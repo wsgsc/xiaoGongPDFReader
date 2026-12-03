@@ -31,6 +31,39 @@ int ClampRenderDimension(float value)
 	return (dimension > 0) ? dimension : 1;
 }
 
+bool CalculatePageCacheRenderSize(float pageWidth, float pageHeight, float viewScale,
+	int& outWidth, int& outHeight, float& outRenderScale)
+{
+	outWidth = 0;
+	outHeight = 0;
+	outRenderScale = 0.0f;
+	if (!std::isfinite(pageWidth) || !std::isfinite(pageHeight) || !std::isfinite(viewScale) ||
+		pageWidth <= 0.0f || pageHeight <= 0.0f || viewScale <= 0.0f)
+	{
+		return false;
+	}
+
+	// 先以 double 限制缩放，再转换为整数，防止浮点转整数及 stride/像素乘法溢出。
+	constexpr int MAX_BITMAP_DIMENSION = 16384;
+	constexpr size_t MAX_PIXELS = CPDFDocument::MAX_PAGE_BITMAP_BYTES / 4;
+	double renderScale = viewScale;
+	renderScale = min(renderScale, static_cast<double>(MAX_BITMAP_DIMENSION) / pageWidth);
+	renderScale = min(renderScale, static_cast<double>(MAX_BITMAP_DIMENSION) / pageHeight);
+	renderScale = min(renderScale,
+		std::sqrt(static_cast<double>(MAX_PIXELS) / (static_cast<double>(pageWidth) * pageHeight)));
+	outRenderScale = static_cast<float>(renderScale);
+	if (!std::isfinite(outRenderScale) || outRenderScale <= 0.0f)
+		return false;
+
+	// float 舍入可能使缩放略微超过边界，向零收缩后再求实际渲染尺寸。
+	if (static_cast<double>(outRenderScale) > renderScale)
+		outRenderScale = std::nextafter(outRenderScale, 0.0f);
+	outWidth = max(1, static_cast<int>(static_cast<double>(pageWidth) * outRenderScale));
+	outHeight = max(1, static_cast<int>(static_cast<double>(pageHeight) * outRenderScale));
+	return outWidth <= MAX_BITMAP_DIMENSION && outHeight <= MAX_BITMAP_DIMENSION &&
+		static_cast<size_t>(outWidth) <= MAX_PIXELS / static_cast<size_t>(outHeight);
+}
+
 fz_matrix BuildPageRenderMatrix(const fz_rect& bounds, float scale, int rotation)
 {
 	const int normRotation = ((rotation % 360) + 360) % 360;
